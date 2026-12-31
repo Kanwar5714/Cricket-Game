@@ -119,14 +119,22 @@ export interface FielderRuntimeState {
 export type ShotType =
   | 'leave'
   | 'defensive'
+  | 'back_foot_defensive'
   | 'straight_drive'
   | 'cover_drive'
   | 'on_drive'
+  | 'lofted_straight_drive'
+  | 'lofted_cover_drive'
   | 'back_foot_punch'
   | 'cut'
+  | 'late_cut'
   | 'pull'
   | 'hook'
   | 'sweep'
+  | 'reverse_sweep'
+  | 'paddle_sweep'
+  | 'flick'
+  | 'leg_glance'
   | 'lofted_drive';
 
 export type DifficultyLevel =

@@ -3,8 +3,16 @@ import { PITCH_PROFILES } from '../../data/pitches';
 import { FIELD } from '../../data/constants';
 import { buildFormationPlacements, FORMATION_LIST } from '../../data/fielding';
 import { resolveDirectionalShot, SHOT_CATALOG } from '../batting/battingEngine';
+import {
+  createBattingFSM,
+  notifyBowlerRunup,
+  notifyFSMContact,
+  triggerFSMShot,
+  updateFSMDeliveryFlight,
+} from '../batting/battingFSM';
 import { resolveBatBallImpact } from '../batting/batCollision';
 import { computeBatWorldOBB, solveTwoBoneArmIK, sweepBallAgainstBatOBB } from '../batting/batPhysics';
+import { classifyLength, planBallAwareFootwork } from '../batting/deliveryReader';
 import {
   classifyTimingZone,
   computeTimingThresholds,
@@ -349,4 +357,137 @@ runTest('Timing quality directly scales bat exit speed across fast, yorker, boun
   assert.ok(early.exitSpeedKmh > tooLate.exitSpeedKmh, 'EARLY must generate more exit speed than TOO LATE');
 });
 
-console.log('\nPhysics, directional batting, bat-OBB, IK, 5-zone timing, telemetry & fielding AI verification complete.');
+// ==================== NEW: DELIVERY READER, BALL-AWARE FOOTWORK & 12-STATE FSM TESTS ====================
+runTest('Delivery reader assigns front-foot stride for yorker/full and back-foot transfer for short/bouncer', () => {
+  const yorker = generateDelivery('fast', 'yorker', { x: 0.05, z: 7.5 });
+  const full = generateDelivery('fast', 'fast', { x: 0.1, z: 6.0 });
+  const shortBall = generateDelivery('fast', 'bouncer', { x: 0.05, z: 0.5 });
+  const bouncer = generateDelivery('fast', 'bouncer', { x: -0.05, z: -1.6 });
+
+  assert.equal(classifyLength(7.5), 'yorker');
+  assert.equal(classifyLength(6.0), 'full');
+  assert.equal(classifyLength(3.5), 'good');
+  assert.equal(classifyLength(0.5), 'short');
+  assert.equal(classifyLength(-1.6), 'bouncer');
+
+  const pYorker = planBallAwareFootwork({
+    delivery: yorker,
+    bouncePoint: { x: 0.05, y: 0.036, z: 7.5 },
+    arrivalPoint: { x: 0.05, y: 0.22, z: 8.8 },
+    direction: 'up',
+    modifier: 'grounded',
+    batterBattingRating: 90,
+    batterTimingRating: 92,
+    isLeftOffSide: true,
+  });
+  const pFull = planBallAwareFootwork({
+    delivery: full,
+    bouncePoint: { x: 0.1, y: 0.036, z: 6.0 },
+    arrivalPoint: { x: 0.1, y: 0.45, z: 8.8 },
+    direction: 'up',
+    modifier: 'balanced',
+    batterBattingRating: 90,
+    batterTimingRating: 92,
+    isLeftOffSide: true,
+  });
+  const pShort = planBallAwareFootwork({
+    delivery: shortBall,
+    bouncePoint: { x: 0.05, y: 0.036, z: 0.5 },
+    arrivalPoint: { x: 0.05, y: 1.15, z: 8.8 },
+    direction: 'down',
+    modifier: 'grounded',
+    batterBattingRating: 90,
+    batterTimingRating: 92,
+    isLeftOffSide: true,
+  });
+  const pBouncer = planBallAwareFootwork({
+    delivery: bouncer,
+    bouncePoint: { x: -0.05, y: 0.036, z: -1.6 },
+    arrivalPoint: { x: -0.05, y: 1.48, z: 8.8 },
+    direction: 'right',
+    modifier: 'lofted',
+    batterBattingRating: 90,
+    batterTimingRating: 92,
+    isLeftOffSide: true,
+  });
+
+  assert.equal(pYorker.mode, 'front');
+  assert.ok(pYorker.crouchY < -0.1, 'Yorker must crouch batsman low to jam ball');
+  assert.equal(pFull.mode, 'front');
+  assert.ok(pFull.strideZ < -0.45, 'Full delivery must trigger generous front-foot stride');
+  assert.equal(pShort.mode, 'back');
+  assert.ok(pShort.strideZ > 0.25, 'Short ball must shift weight back');
+  assert.equal(pShort.suggestedShot, 'back_foot_defensive');
+  assert.equal(pBouncer.mode, 'back');
+  assert.equal(pBouncer.suggestedShot, 'hook');
+});
+
+runTest('Higher batting skill produces faster reaction and tighter footwork precision', () => {
+  const ball = generateDelivery('fast', 'outswing', { x: 0.2, z: 4.5 });
+  const pro = planBallAwareFootwork({
+    delivery: ball,
+    bouncePoint: { x: 0.2, y: 0.036, z: 4.5 },
+    arrivalPoint: { x: 0.25, y: 0.65, z: 8.8 },
+    direction: 'left',
+    modifier: 'balanced',
+    batterBattingRating: 94,
+    batterTimingRating: 94,
+    isLeftOffSide: true,
+  });
+  const rookie = planBallAwareFootwork({
+    delivery: ball,
+    bouncePoint: { x: 0.2, y: 0.036, z: 4.5 },
+    arrivalPoint: { x: 0.25, y: 0.65, z: 8.8 },
+    direction: 'left',
+    modifier: 'balanced',
+    batterBattingRating: 48,
+    batterTimingRating: 48,
+    isLeftOffSide: true,
+  });
+  assert.ok(pro.reactionDelaySec < rookie.reactionDelaySec, 'Pro batter must react faster than rookie');
+  assert.ok(pro.footworkPrecision > rookie.footworkPrecision, 'Pro batter must have tighter footwork');
+});
+
+runTest('12-state batting FSM flows cleanly: ready -> trigger -> prep -> shot -> contact -> follow -> recovery -> idle', () => {
+  const fsm = createBattingFSM();
+  const full = generateDelivery('fast', 'fast', { x: 0.1, z: 6.2 });
+  const plan = planBallAwareFootwork({
+    delivery: full,
+    bouncePoint: { x: 0.1, y: 0.036, z: 6.2 },
+    arrivalPoint: { x: 0.1, y: 0.45, z: 8.8 },
+    direction: 'up',
+    modifier: 'lofted',
+    batterBattingRating: 88,
+    batterTimingRating: 90,
+    isLeftOffSide: true,
+  });
+
+  notifyBowlerRunup(fsm, plan);
+  assert.equal(fsm.state, 'ready');
+
+  updateFSMDeliveryFlight(fsm, 0.1, 'runup', 0.72, 0);
+  assert.equal(fsm.state, 'trigger');
+
+  updateFSMDeliveryFlight(fsm, 0.1, 'in_flight', 1, 0.45);
+  assert.equal(fsm.state, 'front_foot_prep');
+
+  // Trigger shot while prepped -> skips straight to downswing!
+  triggerFSMShot(fsm, plan.suggestedShot, 'lofted', 88);
+  assert.equal(fsm.state, 'lofted');
+  assert.ok(fsm.shotProgress >= 0.2, 'Prepped batsman must jump immediately into downswing');
+
+  notifyFSMContact(fsm);
+  assert.equal(fsm.state, 'contact');
+  assert.ok(fsm.impactElapsed >= 0);
+
+  updateFSMDeliveryFlight(fsm, 0.12, 'hit', 1, 1);
+  assert.equal(fsm.state, 'follow_through');
+
+  updateFSMDeliveryFlight(fsm, 0.24, 'hit', 1, 1);
+  assert.ok(fsm.state === 'recovery' || fsm.state === 'idle');
+
+  updateFSMDeliveryFlight(fsm, 0.4, 'dead', 0, 0);
+  assert.equal(fsm.state, 'idle');
+});
+
+console.log('\nPhysics, directional batting, bat-OBB, IK, 5-zone timing, delivery reader, 12-state FSM, telemetry & fielding AI verification complete.');

@@ -13,7 +13,16 @@ import { PITCH_PROFILES } from '../data/pitches';
 import { TEAMS } from '../data/teams';
 import { audioEngine } from '../engine/audio/audioEngine';
 import { computeAimOffsetRad, resolveDirectionalShot } from '../engine/batting/battingEngine';
+import {
+  createBattingFSM,
+  notifyBowlerRunup,
+  notifyFSMContact,
+  triggerFSMShot,
+  updateFSMDeliveryFlight,
+  type BattingFSMRuntime,
+} from '../engine/batting/battingFSM';
 import { computeBatWorldOBB, sweepBallAgainstBatOBB } from '../engine/batting/batPhysics';
+import { planBallAwareFootwork } from '../engine/batting/deliveryReader';
 import {
   BASE_TIMING_THRESHOLDS,
   classifyTimingZone,
@@ -51,11 +60,13 @@ import type {
 import { CameraDirector } from './camera/CameraDirector';
 import {
   blendPoses,
+  getBatterFSMPrepPose,
   getBatterShotPose,
   getBatterStancePose,
   getBowlerPose,
   getKeeperPose,
   getUmpirePose,
+  type CricketerPose,
 } from './characters/animations';
 import { CricketerModel } from './characters/CricketerModel';
 import { FielderGroup } from './characters/FielderGroup';
@@ -99,6 +110,9 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
   const activeDeliveryRef = useRef<DeliverySpec | null>(null);
   const expectedArrivalSecRef = useRef<number>(0.52);
   const timingThresholdsRef = useRef<TimingThresholds>({ ...BASE_TIMING_THRESHOLDS, windowScale: 1 });
+  const battingFSMRef = useRef<BattingFSMRuntime>(createBattingFSM());
+  const blendedBatterPoseRef = useRef<CricketerPose | null>(null);
+  const lastArrivalPointRef = useRef<Vec3 | null>(null);
 
   const runupTimerRef = useRef<number>(0);
   const runupDurationRef = useRef<number>(1.35);
@@ -230,6 +244,20 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
 
     activeDeliveryRef.current = delivery;
     expectedArrivalSecRef.current = pred.arrivalTimeSec;
+    lastArrivalPointRef.current = pred.arrivalPoint;
+
+    // Immediately read delivery & plan ball-aware front/back footwork BEFORE ball is even released!
+    const footworkPlan = planBallAwareFootwork({
+      delivery,
+      bouncePoint: pred.bouncePoint,
+      arrivalPoint: pred.arrivalPoint,
+      direction: state.shotDirection,
+      modifier: state.shotModifier,
+      batterBattingRating: batter.battingRating,
+      batterTimingRating: batter.timingRating,
+      isLeftOffSide: state.cameraMode !== 'batsman',
+    });
+    notifyBowlerRunup(battingFSMRef.current, footworkPlan);
 
     resetWicketSet(strikerStumpsRef.current);
     resetWicketSet(bowlerStumpsRef.current);
@@ -281,18 +309,37 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
 
     const state = useGameStore.getState();
     const resolved = resolveDirectionalShot(state.shotDirection, state.shotModifier, state.cameraMode);
-    const shot = resolved.spec;
     const batter = TEAMS.albion.players[state.strikerIndex] ?? TEAMS.albion.players[0];
 
-    // Always play crisp shot swing animation even on shadow practice
+    // Pick context-aware shot matching BOTH delivery length AND Arrow + Z/X direction/modifier!
+    const plan = activeDeliveryRef.current
+      ? planBallAwareFootwork({
+          delivery: activeDeliveryRef.current,
+          bouncePoint: ballRef.current.bouncePoint ?? ballRef.current.landingPrediction,
+          arrivalPoint: lastArrivalPointRef.current,
+          direction: state.shotDirection,
+          modifier: state.shotModifier,
+          batterBattingRating: batter.battingRating,
+          batterTimingRating: batter.timingRating,
+          isLeftOffSide: state.cameraMode !== 'batsman',
+        })
+      : null;
+    const chosenShotType = plan ? plan.suggestedShot : resolved.shotType;
+    if (plan) {
+      battingFSMRef.current.footwork = plan;
+    }
+
+    // Immediate zero-latency FSM shot execution (jumps right into downswing if prepped!)
+    triggerFSMShot(battingFSMRef.current, chosenShotType, state.shotModifier, batter.battingRating);
     shotAnimActiveRef.current = true;
-    shotAnimTypeRef.current = shot.type;
+    shotAnimTypeRef.current = chosenShotType;
     shotAnimModRef.current = state.shotModifier;
-    shotAnimTimerRef.current = 0;
-    shotAnimDurationRef.current = shot.type === 'defensive' ? 0.44 : 0.58;
+    shotAnimTimerRef.current = battingFSMRef.current.shotProgress * battingFSMRef.current.shotDuration;
+    shotAnimDurationRef.current = battingFSMRef.current.shotDuration;
     shotContactLockedRef.current = false;
     impactElapsedRef.current = -1;
 
+    const shot = resolved.spec;
     const res = executePlayerShot(
       ballRef.current,
       shot,
@@ -304,6 +351,7 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
         onBatHit: (exitSpeedKmh, _timing) => {
           shotContactLockedRef.current = true;
           impactElapsedRef.current = 0;
+          notifyFSMContact(battingFSMRef.current);
           contactBurstRef.current = {
             pos: { ...ballRef.current.position },
             age: 0,
@@ -411,10 +459,38 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
       }
     }
 
-    // 3. Advance batsman shot animation & impact recoil timer
+    // 3. Advance 12-state batting FSM, ball-aware footwork preparation, and shot recoil timer!
+    const runupProgress =
+      b.phase === 'runup' ? Math.min(1, runupTimerRef.current / Math.max(0.1, runupDurationRef.current)) : 0;
+    const flightProgress =
+      b.phase === 'in_flight' || b.phase === 'bounced'
+        ? Math.min(1, b.elapsed / Math.max(0.2, expectedArrivalSecRef.current))
+        : 0;
+
+    // Live-adapt footwork plan if player toggles Arrow/Z/X while ball is in flight
+    if (
+      activeDeliveryRef.current &&
+      !battingFSMRef.current.isActiveSwing &&
+      (b.phase === 'runup' || b.phase === 'in_flight' || b.phase === 'bounced')
+    ) {
+      const activeBat = TEAMS.albion.players[store.strikerIndex] ?? TEAMS.albion.players[0];
+      battingFSMRef.current.footwork = planBallAwareFootwork({
+        delivery: activeDeliveryRef.current,
+        bouncePoint: b.bouncePoint ?? b.landingPrediction,
+        arrivalPoint: lastArrivalPointRef.current,
+        direction: store.shotDirection,
+        modifier: store.shotModifier,
+        batterBattingRating: activeBat.battingRating,
+        batterTimingRating: activeBat.timingRating,
+        isLeftOffSide: store.cameraMode !== 'batsman',
+      });
+    }
+
+    updateFSMDeliveryFlight(battingFSMRef.current, dt, b.phase, runupProgress, flightProgress);
+
     if (shotAnimActiveRef.current) {
       shotAnimTimerRef.current += dt;
-      if (shotAnimTimerRef.current >= shotAnimDurationRef.current) {
+      if (shotAnimTimerRef.current >= shotAnimDurationRef.current || !battingFSMRef.current.isActiveSwing) {
         shotAnimActiveRef.current = false;
       }
     }
@@ -593,6 +669,7 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
                   onBatHit: (exitSpeedKmh, _timing) => {
                     shotContactLockedRef.current = true;
                     impactElapsedRef.current = 0;
+                    notifyFSMContact(battingFSMRef.current);
                     contactBurstRef.current = {
                       pos: { ...sweptHit.contactPoint },
                       age: 0,
@@ -740,25 +817,36 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
         worldPos={batterPosRef}
         castShadow={graphics !== 'low'}
         poseGetter={(clock) => {
-          const idlePose = getBatterStancePose(
-            clock,
-            ballRef.current.phase === 'runup' ? 0.5 : 1.0,
-            batterShuffleSpeedRef.current,
-          );
-          if (shotAnimActiveRef.current) {
-            const p = shotAnimTimerRef.current / Math.max(0.1, shotAnimDurationRef.current);
+          const fsm = battingFSMRef.current;
+          let targetPose: CricketerPose;
+          if (fsm.isActiveSwing) {
             const shotPose = getBatterShotPose(
-              shotAnimTypeRef.current,
-              p,
-              shotAnimModRef.current,
-              impactElapsedRef.current,
+              fsm.shotType,
+              fsm.shotProgress,
+              fsm.modifier,
+              fsm.impactElapsed,
             );
-            // Smooth entry blend (0..0.12) & smooth recovery blend (0.78..1.0) back to stance!
-            if (p < 0.12) return blendPoses(idlePose, shotPose, p / 0.12);
-            if (p > 0.78) return blendPoses(shotPose, idlePose, (p - 0.78) / 0.22);
-            return shotPose;
+            const prepPose = getBatterFSMPrepPose(fsm, clock, batterShuffleSpeedRef.current, ballRef.current.position);
+            if (fsm.shotProgress < 0.14) {
+              targetPose = blendPoses(prepPose, shotPose, fsm.shotProgress / 0.14);
+            } else if (fsm.shotProgress > 0.78) {
+              const idlePose = getBatterStancePose(clock, 0.35, batterShuffleSpeedRef.current);
+              targetPose = blendPoses(shotPose, idlePose, (fsm.shotProgress - 0.78) / 0.22);
+            } else {
+              targetPose = shotPose;
+            }
+          } else {
+            targetPose = getBatterFSMPrepPose(fsm, clock, batterShuffleSpeedRef.current, ballRef.current.position);
           }
-          return idlePose;
+
+          // Smooth exponential skeletal pose blending between frames (liquid-smooth transitions!)
+          if (!blendedBatterPoseRef.current) {
+            blendedBatterPoseRef.current = targetPose;
+            return targetPose;
+          }
+          const blendSpeed = fsm.isActiveSwing ? 0.52 : 0.22;
+          blendedBatterPoseRef.current = blendPoses(blendedBatterPoseRef.current, targetPose, blendSpeed);
+          return blendedBatterPoseRef.current;
         }}
       />
 
