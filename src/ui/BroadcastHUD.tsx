@@ -3,6 +3,7 @@ import {
   Eye,
   EyeOff,
   Home,
+  LayoutGrid,
   RotateCcw,
   Settings,
   Volume2,
@@ -10,10 +11,10 @@ import {
 } from 'lucide-react';
 import { TEAMS } from '../data/teams';
 import { audioEngine } from '../engine/audio/audioEngine';
-import { PLAYABLE_SHOT_ORDER, SHOT_CATALOG } from '../engine/batting/battingEngine';
+import { resolveDirectionalShot } from '../engine/batting/battingEngine';
 import { DELIVERY_PRESETS } from '../engine/bowling/bowlingEngine';
 import { useGameStore } from '../store/gameStore';
-import type { BowlerArchetype, CameraMode, DeliveryKind } from '../types/cricket';
+import type { BowlerArchetype, CameraMode, DeliveryKind, ShotDirection, ShotModifier } from '../types/cricket';
 
 const CAMERA_CYCLE: { id: CameraMode; label: string }[] = [
   { id: 'broadcast', label: 'TV Broadcast' },
@@ -76,8 +77,13 @@ export function BroadcastHUD() {
   const recentBalls = useGameStore((s) => s.recentBalls);
 
   const ballPhase = useGameStore((s) => s.ballPhase);
-  const selectedShot = useGameStore((s) => s.selectedShot);
+  const shotDirection = useGameStore((s) => s.shotDirection);
+  const setShotDirection = useGameStore((s) => s.setShotDirection);
+  const shotModifier = useGameStore((s) => s.shotModifier);
+  const setShotModifier = useGameStore((s) => s.setShotModifier);
   const setSelectedShot = useGameStore((s) => s.setSelectedShot);
+  const fieldFormation = useGameStore((s) => s.fieldFormation);
+  const toggleFieldMap = useGameStore((s) => s.toggleFieldMap);
   const bowlerArchetype = useGameStore((s) => s.bowlerArchetype);
   const setBowlerArchetype = useGameStore((s) => s.setBowlerArchetype);
   const selectedDeliveryKind = useGameStore((s) => s.selectedDeliveryKind);
@@ -136,6 +142,10 @@ export function BroadcastHUD() {
         </div>
 
         <div className="hud-actions">
+          <button className="icon-btn" title="Field Placement Map (F)" onClick={toggleFieldMap}>
+            <LayoutGrid size={15} />
+            <span>Field: {fieldFormation.toUpperCase()}</span>
+          </button>
           <button className="icon-btn" title="Switch Camera (C)" onClick={cycleCamera}>
             <Camera size={15} />
             <span>{CAMERA_CYCLE.find((c) => c.id === cameraMode)?.label}</span>
@@ -338,27 +348,58 @@ export function BroadcastHUD() {
           </div>
         </div>
 
-        {/* Shot Selection Dock */}
-        <div className="shot-dock">
-          {PLAYABLE_SHOT_ORDER.map((shotType) => {
-            const spec = SHOT_CATALOG[shotType];
-            const active = selectedShot === shotType;
-            return (
-              <button
-                key={shotType}
-                className={`shot-btn ${active ? 'active' : ''} cat-${spec.category}`}
-                onClick={() => {
-                  setSelectedShot(shotType);
-                  if (canSwing) {
-                    triggerShotInput(shotType);
-                  }
-                }}
-              >
-                <kbd>{spec.hotkey}</kbd>
-                <span>{spec.shortLabel}</span>
-              </button>
-            );
-          })}
+        {/* Directional Batting Controls (Arrows + Z Lofted / X Grounded) */}
+        <div className="directional-dock">
+          <div className="dir-dpad">
+            {(['up', 'down', 'left', 'right'] as ShotDirection[]).map((dir) => {
+              const glyph = dir === 'up' ? '↑' : dir === 'down' ? '↓' : dir === 'left' ? '←' : '→';
+              const active = shotDirection === dir;
+              return (
+                <button
+                  key={dir}
+                  className={`dir-btn dir-${dir} ${active ? 'active' : ''}`}
+                  title={`Shot Direction: ${dir.toUpperCase()}`}
+                  onClick={() => {
+                    const resolved = resolveDirectionalShot(dir, shotModifier, cameraMode);
+                    setShotDirection(dir);
+                    setSelectedShot(resolved.shotType);
+                    if (canSwing) {
+                      triggerShotInput(resolved.shotType, dir, shotModifier);
+                    }
+                  }}
+                >
+                  {glyph}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mod-column">
+            <div className="mod-row">
+              {(
+                [
+                  { id: 'lofted', key: 'Z', label: 'LOFT' },
+                  { id: 'balanced', key: 'B', label: 'BAL' },
+                  { id: 'grounded', key: 'X', label: 'GROUND' },
+                ] as { id: ShotModifier; key: string; label: string }[]
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  className={`mod-btn mod-${m.id} ${shotModifier === m.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setShotModifier(m.id);
+                    const resolved = resolveDirectionalShot(shotDirection, m.id, cameraMode);
+                    setSelectedShot(resolved.shotType);
+                  }}
+                >
+                  <kbd>{m.key}</kbd> {m.label}
+                </button>
+              ))}
+            </div>
+            <div className="active-shot-readout">
+              {resolveDirectionalShot(shotDirection, shotModifier, cameraMode).label}
+            </div>
+          </div>
         </div>
 
         {/* Primary Action, Batsman Move & Manual Aim */}
@@ -366,7 +407,7 @@ export function BroadcastHUD() {
           <div className="move-control">
             <button
               className="move-btn"
-              title="Move Batsman Left (A / ←)"
+              title="Move Batsman Left (Hold A)"
               onClick={() => nudgeBatterX(cameraMode === 'batsman' ? -0.22 : 0.22)}
             >
               ◀
@@ -380,7 +421,7 @@ export function BroadcastHUD() {
             </button>
             <button
               className="move-btn"
-              title="Move Batsman Right (D / →)"
+              title="Move Batsman Right (Hold D)"
               onClick={() => nudgeBatterX(cameraMode === 'batsman' ? 0.22 : -0.22)}
             >
               ▶

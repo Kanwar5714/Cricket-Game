@@ -1,12 +1,20 @@
 import assert from 'node:assert/strict';
 import { PITCH_PROFILES } from '../../data/pitches';
 import { FIELD } from '../../data/constants';
-import { SHOT_CATALOG } from '../batting/battingEngine';
+import { buildFormationPlacements, FORMATION_LIST } from '../../data/fielding';
+import { resolveDirectionalShot, SHOT_CATALOG } from '../batting/battingEngine';
 import { resolveBatBallImpact } from '../batting/batCollision';
 import { generateDelivery } from '../bowling/bowlingEngine';
+import {
+  assignFieldingRoles,
+  createFielderRuntimeStates,
+  predictPostHitTrajectory,
+  stepFieldingAI,
+} from '../fielding/fieldingAI';
 import { createInitialBallState, launchDeliveryBall, stepSimulation } from '../physics/simulation';
 import { predictDeliveryPath } from '../physics/trajectory';
 import { createWicketSet } from '../physics/wicketCollision';
+import type { ShotDirection, ShotModifier } from '../../types/cricket';
 
 function runTest(name: string, fn: () => void): void {
   try {
@@ -104,4 +112,116 @@ runTest('Direct yorker into middle stump triggers swept BOWLED collision and dis
   assert.ok(strikerStumps.every((s) => !s.isBail || s.isDislodged), 'Both bails should fly off');
 });
 
-console.log('\nPhysics verification complete.');
+// ==================== NEW: ALL 8 DIRECTIONAL + Z/X MODIFIER TESTS ====================
+const COMBOS: { dir: ShotDirection; mod: ShotModifier }[] = [
+  { dir: 'up', mod: 'lofted' },
+  { dir: 'up', mod: 'grounded' },
+  { dir: 'down', mod: 'lofted' },
+  { dir: 'down', mod: 'grounded' },
+  { dir: 'left', mod: 'lofted' },
+  { dir: 'left', mod: 'grounded' },
+  { dir: 'right', mod: 'lofted' },
+  { dir: 'right', mod: 'grounded' },
+];
+
+runTest('All 8 directional combos (UP/DOWN/LEFT/RIGHT × Z/X) produce correct trajectories & elevation', () => {
+  const delivery = generateDelivery('fast', 'fast', { x: 0.1, z: 4.5 });
+  for (const { dir, mod } of COMBOS) {
+    const ball = createInitialBallState();
+    launchDeliveryBall(ball, delivery, delivery.targetPos);
+    ball.bouncePoint = { x: 0.1, y: 0.036, z: dir === 'down' ? 1.5 : 5.2 };
+    ball.position = { x: 0.1, y: 0.5, z: 8.6 };
+
+    const resolved = resolveDirectionalShot(dir, mod, 'broadcast');
+    const res = resolveBatBallImpact(ball, resolved.spec, 0, 88, 92, 0, 0, mod, resolved.directionRad);
+    assert.equal(res.contacted, true, `${dir}+${mod} should contact cleanly at 0ms`);
+
+    const elevDeg =
+      (Math.atan2(res.exitVelocity.y, Math.hypot(res.exitVelocity.x, res.exitVelocity.z)) * 180) / Math.PI;
+
+    if (mod === 'lofted') {
+      assert.ok(elevDeg >= 22, `${dir}+Z lofted shot must be aerial (>=22°), got ${elevDeg.toFixed(1)}°`);
+    } else {
+      assert.ok(elevDeg <= 7.5, `${dir}+X grounded shot must stay low (<=7.5°), got ${elevDeg.toFixed(1)}°`);
+    }
+
+    if (dir === 'up') {
+      assert.ok(res.exitVelocity.z < -5, 'UP arrow must drive straight down ground (-Z)');
+      assert.ok(Math.abs(res.exitVelocity.x) < 6, 'UP arrow should stay close to straight line');
+    } else if (dir === 'left') {
+      assert.ok(res.exitVelocity.x > 4, 'LEFT on broadcast cam must send ball toward off-side (+X = screen left)');
+    } else if (dir === 'right') {
+      assert.ok(res.exitVelocity.x < -4, 'RIGHT on broadcast cam must send ball toward leg-side (-X = screen right)');
+    }
+  }
+});
+
+runTest('Batsman camera swaps LEFT/RIGHT screen direction cleanly', () => {
+  const bcastLeft = resolveDirectionalShot('left', 'balanced', 'broadcast');
+  const batLeft = resolveDirectionalShot('left', 'balanced', 'batsman');
+  assert.ok(bcastLeft.directionRad > 0, 'Broadcast LEFT should aim +X (screen left)');
+  assert.ok(batLeft.directionRad < 0, 'Batsman cam LEFT should aim -X (screen left)');
+});
+
+// ==================== NEW: FIELDING FORMATIONS & INTELLIGENT AI TESTS ====================
+runTest('All 5 preset formations have 9 unique fielders with zero position overlap', () => {
+  for (const fm of FORMATION_LIST) {
+    const placements = buildFormationPlacements(fm.id);
+    assert.equal(placements.length, 9, `${fm.id} must have 9 outfielders`);
+    for (let i = 0; i < placements.length; i++) {
+      for (let j = i + 1; j < placements.length; j++) {
+        const d = Math.hypot(placements[i].x - placements[j].x, placements[i].z - placements[j].z);
+        assert.ok(
+          d >= 3.5,
+          `Formation ${fm.id} has overlapping fielders: ${placements[i].label} & ${placements[j].label} (${d.toFixed(2)}m)`,
+        );
+      }
+    }
+  }
+});
+
+runTest('Fielding AI assigns exactly 1 primary chaser + 1 backup fielder (no swarming)', () => {
+  const fielders = createFielderRuntimeStates(buildFormationPlacements('balanced'));
+  const ball = createInitialBallState();
+  ball.wasHit = true;
+  ball.phase = 'hit';
+  ball.position = { x: 0, y: 0.5, z: 8.6 };
+  ball.velocity = { x: 18, y: 1.5, z: -20 }; // crisp cover drive
+
+  const pred = predictPostHitTrajectory(ball, PITCH_PROFILES.flat);
+  assignFieldingRoles(fielders, ball, pred);
+
+  const primaries = fielders.filter((f) => f.isPrimary);
+  const backups = fielders.filter((f) => f.isBackup);
+  assert.equal(primaries.length, 1, 'Expected exactly 1 primary fielder assigned');
+  assert.equal(backups.length, 1, 'Expected exactly 1 secondary backup fielder assigned');
+  assert.notEqual(primaries[0].id, backups[0].id, 'Primary and backup must be distinct fielders');
+});
+
+runTest('Fielding AI sprints toward interception & executes ground stop or catch on hit ball', () => {
+  const fielders = createFielderRuntimeStates(buildFormationPlacements('balanced'));
+  const ball = createInitialBallState();
+  ball.wasHit = true;
+  ball.phase = 'hit';
+  ball.hitTimeSec = 0;
+  ball.elapsed = 0.25;
+  ball.bounceCount = 1;
+  // Aim directly toward Cover fielder (x=20.2, z=-2.2)
+  ball.position = { x: 20.0, y: 0.2, z: -2.0 };
+  ball.velocity = { x: 1.5, y: 0, z: -1.5 };
+
+  const pred = predictPostHitTrajectory(ball, PITCH_PROFILES.flat);
+  assignFieldingRoles(fielders, ball, pred);
+  // Skip reaction delay to verify interception action directly
+  fielders.forEach((f) => (f.reactionTimer = 0));
+
+  let event = null;
+  for (let i = 0; i < 60; i++) {
+    event = stepFieldingAI(fielders, ball, 1 / 60);
+    if (event) break;
+  }
+  assert.ok(event && (event.type === 'stop' || event.type === 'caught'), 'Expected fielder to intercept ball');
+  assert.ok(ball.throwActive || ball.caughtByFielderId, 'Ball should trigger throw or catch state');
+});
+
+console.log('\nPhysics, directional batting & fielding AI verification complete.');

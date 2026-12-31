@@ -30,6 +30,92 @@ export type DeliveryKind =
 
 export type BowlerArchetype = 'fast' | 'spin';
 
+export type ShotDirection = 'up' | 'down' | 'left' | 'right';
+export type ShotModifier = 'balanced' | 'lofted' | 'grounded';
+
+export type FieldPositionId =
+  | 'slip'
+  | 'gully'
+  | 'point'
+  | 'cover'
+  | 'extra_cover'
+  | 'mid_off'
+  | 'mid_on'
+  | 'square_leg'
+  | 'fine_leg'
+  | 'third_man'
+  | 'deep_cover'
+  | 'long_off'
+  | 'long_on'
+  | 'deep_midwicket'
+  | 'deep_square_leg';
+
+export type FieldFormationId =
+  | 'attacking'
+  | 'defensive'
+  | 'balanced'
+  | 'powerplay'
+  | 'death';
+
+export type FielderRole = 'close' | 'slip' | 'inner' | 'boundary';
+
+export type FielderActionState =
+  | 'ready'
+  | 'react'
+  | 'sprint'
+  | 'dive'
+  | 'slide'
+  | 'gather'
+  | 'catch'
+  | 'throw'
+  | 'backup'
+  | 'return';
+
+export interface FielderAttributes {
+  reactionDelaySec: number; // 0.14 - 0.34s
+  sprintSpeed: number; // m/s (6.8 - 8.6)
+  acceleration: number; // m/s^2 (12 - 19)
+  throwingSpeed: number; // m/s (24 - 34)
+  throwingAccuracy: number; // 0 - 100
+  catchingAbility: number; // 0 - 100
+  fieldingSkill: number; // 0 - 100
+  awareness: number; // 0 - 100
+}
+
+export interface FielderPlacement {
+  id: string;
+  positionId: FieldPositionId;
+  name: string;
+  label: string;
+  role: FielderRole;
+  x: number;
+  z: number;
+  attributes: FielderAttributes;
+  skinTone: string;
+  hairColor: string;
+}
+
+export interface FielderRuntimeState {
+  id: string;
+  positionId: FieldPositionId;
+  label: string;
+  role: FielderRole;
+  homePos: Vec3;
+  position: Vec3;
+  velocity: Vec3;
+  targetPos: Vec3;
+  yaw: number;
+  action: FielderActionState;
+  actionTimer: number;
+  reactionTimer: number;
+  isPrimary: boolean;
+  isBackup: boolean;
+  hasBall: boolean;
+  attributes: FielderAttributes;
+  skinTone: string;
+  hairColor: string;
+}
+
 export type ShotType =
   | 'leave'
   | 'defensive'
@@ -190,6 +276,13 @@ export interface BallSimulationState {
   timingQuality: TimingQuality | null;
   timingErrorMs: number | null;
   shotPlayed: ShotType | null;
+  shotDirection: ShotDirection | null;
+  shotModifier: ShotModifier;
+  edgeType: 'none' | 'thick_edge' | 'inside_edge' | 'top_edge' | 'toe';
+  hitTimeSec: number;
+  stoppedByFielderId: string | null;
+  caughtByFielderId: string | null;
+  throwActive: boolean;
   deadTimer: number;
   commentary: string;
 }

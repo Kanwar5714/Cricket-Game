@@ -220,7 +220,7 @@ export function CinematicMenu() {
         </nav>
 
         <div className="menu-footer">
-          Albion Lions vs Southern Cross • <kbd>A/D</kbd> / <kbd>←/→</kbd> Move • <kbd>1–9</kbd> Shot • <kbd>Z/X</kbd> Aim • <kbd>SPACE</kbd> Bowl / Swing
+          Albion Lions vs Southern Cross • <kbd>↑↓←→</kbd> Shot Dir • <kbd>Z</kbd> Loft / <kbd>X</kbd> Ground • <kbd>A/D</kbd> Move • <kbd>F</kbd> Field • <kbd>SPACE</kbd> Bowl
         </div>
       </div>
     </div>

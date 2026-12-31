@@ -1,4 +1,9 @@
 import { create } from 'zustand';
+import {
+  buildFormationPlacements,
+  clampFielderPosition,
+  recommendFormation,
+} from '../data/fielding';
 import { TEAMS } from '../data/teams';
 import type {
   BallLogEntry,
@@ -10,10 +15,14 @@ import type {
   DeliveryKind,
   DeliveryOutcome,
   DeliverySpec,
+  FieldFormationId,
+  FielderPlacement,
   GameMode,
   GameScreen,
   GraphicsQuality,
   PitchType,
+  ShotDirection,
+  ShotModifier,
   ShotType,
   TimingQuality,
   Vec3,
@@ -37,6 +46,11 @@ export interface GameState {
   cameraMode: CameraMode;
   bowlerArchetype: BowlerArchetype;
   selectedShot: ShotType;
+  shotDirection: ShotDirection;
+  shotModifier: ShotModifier;
+  fieldFormation: FieldFormationId;
+  fieldPlacements: FielderPlacement[];
+  showFieldMap: boolean;
   selectedDeliveryKind: DeliveryKind | 'auto';
   aimOffset: number; // -1..+1 (Z/X or AIM slider)
   batterOffsetX: number; // -0.85..+0.85 meters lateral crease guard (+ = off-side, - = leg-side)
@@ -84,6 +98,12 @@ export interface GameState {
   setCameraMode: (mode: CameraMode) => void;
   setBowlerArchetype: (arch: BowlerArchetype) => void;
   setSelectedShot: (shot: ShotType) => void;
+  setShotDirection: (dir: ShotDirection) => void;
+  setShotModifier: (mod: ShotModifier) => void;
+  setFieldFormation: (id: FieldFormationId) => void;
+  moveFielderPlacement: (fielderId: string, x: number, z: number) => void;
+  applyRecommendedFormation: () => void;
+  toggleFieldMap: () => void;
   setSelectedDeliveryKind: (kind: DeliveryKind | 'auto') => void;
   setAimOffset: (val: number) => void;
   setBatterOffsetX: (val: number) => void;
@@ -97,7 +117,7 @@ export interface GameState {
 
   // Match triggers & engine hooks
   requestNextDelivery: () => void;
-  triggerShotInput: (shotOverride?: ShotType) => void;
+  triggerShotInput: (shotOverride?: ShotType, dirOverride?: ShotDirection, modOverride?: ShotModifier) => void;
   resetMatch: () => void;
   setBallPhase: (phase: BallPhase) => void;
   setCurrentDelivery: (delivery: DeliverySpec | null) => void;
@@ -153,7 +173,12 @@ export const useGameStore = create<GameState>((set, get) => ({
   graphics: 'high',
   cameraMode: 'broadcast',
   bowlerArchetype: 'fast',
-  selectedShot: 'cover_drive',
+  selectedShot: 'straight_drive',
+  shotDirection: 'up',
+  shotModifier: 'balanced',
+  fieldFormation: 'balanced',
+  fieldPlacements: buildFormationPlacements('balanced'),
+  showFieldMap: false,
   selectedDeliveryKind: 'auto',
   aimOffset: 0,
   batterOffsetX: 0,
@@ -235,6 +260,42 @@ export const useGameStore = create<GameState>((set, get) => ({
       activeBowlerIndex: bowlerArchetype === 'fast' ? 0 : 1,
     }),
   setSelectedShot: (selectedShot) => set({ selectedShot }),
+  setShotDirection: (shotDirection) => set({ shotDirection }),
+  setShotModifier: (shotModifier) => set({ shotModifier }),
+  setFieldFormation: (fieldFormation) =>
+    set({
+      fieldFormation,
+      fieldPlacements: buildFormationPlacements(fieldFormation),
+      commentary: `Captain changes field to ${fieldFormation.toUpperCase()} formation.`,
+    }),
+  moveFielderPlacement: (fielderId, x, z) =>
+    set((s) => {
+      const clamped = clampFielderPosition({ x, y: 0, z }, s.fieldPlacements, fielderId);
+      return {
+        fieldPlacements: s.fieldPlacements.map((f) =>
+          f.id === fielderId ? { ...f, x: clamped.x, z: clamped.z } : f,
+        ),
+      };
+    }),
+  applyRecommendedFormation: () => {
+    const s = get();
+    const recentBoundaryCount = s.recentBalls
+      .slice(0, 4)
+      .filter((b) => b.outcome === 'four' || b.outcome === 'six').length;
+    const rec = recommendFormation({
+      runs: s.runs,
+      ballsBowled: s.ballsBowled,
+      maxOvers: s.maxOvers,
+      bowlerArchetype: s.bowlerArchetype,
+      recentBoundaryCount,
+    });
+    set({
+      fieldFormation: rec,
+      fieldPlacements: buildFormationPlacements(rec),
+      commentary: `AI Captain adapts field to ${rec.toUpperCase()} based on match situation!`,
+    });
+  },
+  toggleFieldMap: () => set({ showFieldMap: !get().showFieldMap }),
   setSelectedDeliveryKind: (selectedDeliveryKind) => set({ selectedDeliveryKind }),
   setAimOffset: (aimOffset) => set({ aimOffset: Math.max(-1, Math.min(1, aimOffset)) }),
   setBatterOffsetX: (val) => set({ batterOffsetX: Math.max(-0.85, Math.min(0.85, val)) }),
@@ -262,13 +323,14 @@ export const useGameStore = create<GameState>((set, get) => ({
     });
   },
 
-  triggerShotInput: (shotOverride) => {
+  triggerShotInput: (shotOverride, dirOverride, modOverride) => {
     const s = get();
-    if (shotOverride) {
-      set({ selectedShot: shotOverride, shotTriggerCounter: s.shotTriggerCounter + 1 });
-    } else {
-      set({ shotTriggerCounter: s.shotTriggerCounter + 1 });
-    }
+    set({
+      selectedShot: shotOverride ?? s.selectedShot,
+      shotDirection: dirOverride ?? s.shotDirection,
+      shotModifier: modOverride ?? s.shotModifier,
+      shotTriggerCounter: s.shotTriggerCounter + 1,
+    });
   },
 
   resetMatch: () => {
@@ -398,11 +460,13 @@ export const useGameStore = create<GameState>((set, get) => ({
           ? { title: 'FOUR!', subtitle: 'Raced past the boundary rope', tone: 'four' }
           : outcome === 'bowled'
             ? { title: 'BOWLED!', subtitle: `${delivery.speedKmh.toFixed(0)} km/h shattered the stumps`, tone: 'wicket' }
-            : outcome === 'wide'
-              ? { title: 'WIDE +1', subtitle: 'Outside the popping tramline', tone: 'info' }
-              : runs > 0
-                ? { title: `${runs} ${runs === 1 ? 'RUN' : 'RUNS'}`, subtitle: timing ? `Timing: ${timing.toUpperCase()}` : 'Good placement', tone: 'perfect' }
-                : { title: 'DOT BALL', subtitle: delivery.label, tone: 'dot' };
+            : outcome === 'caught'
+              ? { title: 'CAUGHT!', subtitle: commentary.slice(0, 48), tone: 'wicket' }
+              : outcome === 'wide'
+                ? { title: 'WIDE +1', subtitle: 'Outside the popping tramline', tone: 'info' }
+                : runs > 0
+                  ? { title: `${runs} ${runs === 1 ? 'RUN' : 'RUNS'}`, subtitle: timing ? `Timing: ${timing.toUpperCase()}` : 'Good placement', tone: 'perfect' }
+                  : { title: 'DOT BALL', subtitle: delivery.label, tone: 'dot' };
 
     bannerId += 1;
 

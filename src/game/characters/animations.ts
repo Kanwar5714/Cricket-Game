@@ -1,4 +1,4 @@
-import type { ShotType } from '../../types/cricket';
+import type { FielderActionState, ShotType } from '../../types/cricket';
 
 export interface JointEuler {
   x: number;
@@ -77,11 +77,9 @@ export function getBatterStancePose(time: number, batTap = 0, shuffleSpeed = 0):
 
 /**
  * Procedural shot animation blending backlift -> impact -> follow-through.
- * `progress`: 0 = backlift, 0.48 = contact point, 1.0 = full follow-through finish.
  */
 export function getBatterShotPose(shot: ShotType, progress: number): CricketerPose {
   const p = Math.max(0, Math.min(1, progress));
-  // Smooth bell curve peaking at impact (p=0.45..0.52)
   const swing = p < 0.35 ? -(p / 0.35) * 0.55 : ((p - 0.35) / 0.65) * 1.45 - 0.55;
   const lunge = Math.sin(Math.min(1, p * 1.25) * Math.PI * 0.5);
 
@@ -105,7 +103,7 @@ export function getBatterShotPose(shot: ShotType, progress: number): CricketerPo
   if (shot === 'pull' || shot === 'hook') {
     const isHook = shot === 'hook';
     pose.rootOffset = { x: -0.22 * lunge, y: -0.08, z: 0.36 * lunge };
-    pose.rootYaw = Math.PI * 0.5 + 0.65 * lunge; // chest swivels open toward leg side
+    pose.rootYaw = Math.PI * 0.5 + 0.65 * lunge;
     pose.spine = { x: isHook ? -0.12 * lunge : 0.18, y: -0.75 * swing, z: 0.12 * lunge };
     pose.head = { x: -0.08, y: 0.52 - 0.3 * swing, z: 0 };
     pose.leftShoulder = { x: -1.18 - (isHook ? 0.35 : 0.12), y: -0.55 * swing, z: 0.65 };
@@ -180,7 +178,6 @@ export function getBatterShotPose(shot: ShotType, progress: number): CricketerPo
   pose.rightHip = { x: 0.42 * lunge, y: -0.1, z: -0.15 };
   pose.rightKnee = 0.16;
 
-  // Dynamic pendulum bat swing from high backlift down through ball to high check/loft finish
   const armSwing = -0.78 - finishElev * swing;
   pose.leftShoulder = { x: armSwing, y: 0.22, z: 0.24 - 0.1 * swing };
   pose.leftElbow = -0.28 - Math.max(0, -swing) * 0.45;
@@ -193,8 +190,6 @@ export function getBatterShotPose(shot: ShotType, progress: number): CricketerPo
 
 /**
  * Athletic bowler animation covering approach run-up, gather leap, release & follow-through.
- * `phase`: 'idle' | 'runup' | 'follow'
- * `t`: normalized progress (runup: 0..1 ends at release, follow: 0..1)
  */
 export function getBowlerPose(
   archetype: 'fast' | 'spin',
@@ -203,7 +198,7 @@ export function getBowlerPose(
   clock: number,
 ): CricketerPose {
   const pose = createNeutralPose();
-  pose.rootYaw = 0; // facing +Z toward batsman!
+  pose.rootYaw = 0;
 
   if (phase === 'idle') {
     const bob = Math.sin(clock * 2.4) * 0.02;
@@ -222,7 +217,6 @@ export function getBowlerPose(
     const bounce = Math.abs(Math.cos(t * strideFreq)) * (archetype === 'fast' ? 0.08 : 0.03);
 
     if (t < 0.78) {
-      // Sprint / jog toward popping crease
       const lean = archetype === 'fast' ? 0.28 : 0.16;
       pose.rootOffset = { x: 0, y: bounce, z: 0 };
       pose.spine = { x: lean, y: -stride * 0.16, z: 0 };
@@ -235,14 +229,12 @@ export function getBowlerPose(
       pose.rightShoulder = { x: stride * 0.7 - 0.15, y: 0, z: -0.16 };
       pose.rightElbow = -1.15;
     } else {
-      // Gather leap & explosive bowling arm windmill into release (0.78 -> 1.0)
       const g = (t - 0.78) / 0.22;
       pose.rootOffset = { x: 0, y: Math.sin(g * Math.PI) * (archetype === 'fast' ? 0.24 : 0.08), z: 0 };
       pose.rootYaw = -0.35 * (1 - g);
       pose.spine = { x: 0.12 + 0.32 * g, y: 0.45 * (1 - g), z: -0.18 * (1 - g) };
       pose.leftShoulder = { x: -1.9 * (1 - g) - 0.4 * g, y: 0, z: 0.22 };
       pose.leftElbow = -0.35;
-      // Right bowling arm whips over the top (from back down, high through 12 o'clock)
       pose.rightShoulder = { x: -Math.PI * 1.45 * g - 0.9 * (1 - g), y: 0, z: -0.18 };
       pose.rightElbow = archetype === 'fast' ? -0.12 : -0.3;
       pose.leftHip = { x: -0.68 * g, y: 0, z: 0 };
@@ -253,7 +245,6 @@ export function getBowlerPose(
     return pose;
   }
 
-  // Follow-through deceleration
   const f = Math.min(1, t);
   const decay = 1 - f;
   pose.rootOffset = { x: 0.12 * f, y: 0, z: 0 };
@@ -273,7 +264,7 @@ export function getKeeperPose(clock: number): CricketerPose {
   const pulse = Math.sin(clock * 2.8) * 0.02;
   return {
     rootOffset: { x: 0, y: -0.28 + pulse, z: 0 },
-    rootYaw: Math.PI, // facing -Z
+    rootYaw: Math.PI,
     pelvisTilt: { x: 0.18, y: 0, z: 0 },
     spine: { x: 0.52, y: 0, z: 0 },
     head: { x: -0.35, y: 0, z: 0 },
@@ -292,11 +283,104 @@ export function getKeeperPose(clock: number): CricketerPose {
 }
 
 /**
+ * Dynamic athletic fielder animation for ready, sprint, dive, slide, catch, and throw.
+ */
+export function getFielderPose(
+  action: FielderActionState,
+  yaw: number,
+  speedMs: number,
+  clock: number,
+  phaseSeed = 0,
+): CricketerPose {
+  const pose = createNeutralPose();
+  pose.rootYaw = yaw;
+
+  if (action === 'sprint' || action === 'backup') {
+    const amp = Math.min(1, speedMs / 7.5);
+    const freq = 10 + amp * 6;
+    const stride = Math.sin(clock * freq + phaseSeed);
+    const hop = Math.abs(Math.cos(clock * freq + phaseSeed)) * 0.08 * amp;
+    pose.rootOffset = { x: 0, y: hop, z: 0 };
+    pose.spine = { x: 0.24 * amp, y: -stride * 0.14 * amp, z: 0 };
+    pose.leftHip = { x: stride * 0.72 * amp, y: 0, z: 0 };
+    pose.leftKnee = Math.max(0.12, -stride * 0.85 * amp + 0.35);
+    pose.rightHip = { x: -stride * 0.72 * amp, y: 0, z: 0 };
+    pose.rightKnee = Math.max(0.12, stride * 0.85 * amp + 0.35);
+    pose.leftShoulder = { x: -stride * 0.65 * amp - 0.12, y: 0, z: 0.16 };
+    pose.leftElbow = -1.1;
+    pose.rightShoulder = { x: stride * 0.65 * amp - 0.12, y: 0, z: -0.16 };
+    pose.rightElbow = -1.1;
+    return pose;
+  }
+
+  if (action === 'dive') {
+    pose.rootOffset = { x: 0, y: -0.45, z: 0.22 };
+    pose.pelvisTilt = { x: 1.25, y: 0, z: 0.35 };
+    pose.spine = { x: 0.15, y: 0, z: 0 };
+    pose.leftShoulder = { x: -2.4, y: 0.1, z: 0.25 };
+    pose.rightShoulder = { x: -2.4, y: -0.1, z: -0.25 };
+    pose.leftElbow = -0.15;
+    pose.rightElbow = -0.15;
+    pose.leftHip = { x: 0.2, y: 0, z: 0.15 };
+    pose.rightHip = { x: 0.1, y: 0, z: -0.15 };
+    return pose;
+  }
+
+  if (action === 'slide') {
+    pose.rootOffset = { x: 0, y: -0.52, z: 0 };
+    pose.pelvisTilt = { x: -0.55, y: 0, z: 0 };
+    pose.spine = { x: 0.45, y: 0, z: 0 };
+    pose.leftHip = { x: -1.15, y: 0.2, z: 0.2 };
+    pose.leftKnee = 0.2;
+    pose.rightHip = { x: -0.95, y: -0.2, z: -0.2 };
+    pose.rightKnee = 1.45;
+    pose.leftShoulder = { x: -0.8, y: 0.2, z: 0.35 };
+    pose.rightShoulder = { x: -0.8, y: -0.2, z: -0.35 };
+    return pose;
+  }
+
+  if (action === 'catch') {
+    pose.rootOffset = { x: 0, y: 0.08, z: 0 };
+    pose.spine = { x: -0.12, y: 0, z: 0 };
+    pose.head = { x: -0.3, y: 0, z: 0 };
+    pose.leftShoulder = { x: -2.45, y: -0.18, z: 0.16 };
+    pose.rightShoulder = { x: -2.45, y: 0.18, z: -0.16 };
+    pose.leftElbow = -0.45;
+    pose.rightElbow = -0.45;
+    return pose;
+  }
+
+  if (action === 'throw') {
+    pose.rootOffset = { x: 0, y: -0.05, z: 0 };
+    pose.spine = { x: 0.28, y: -0.42, z: -0.12 };
+    pose.rightShoulder = { x: -2.25, y: -0.25, z: -0.32 };
+    pose.rightElbow = -0.55;
+    pose.leftShoulder = { x: -0.65, y: 0.2, z: 0.3 };
+    pose.leftHip = { x: -0.42, y: 0, z: 0.15 };
+    pose.rightHip = { x: 0.32, y: 0, z: -0.15 };
+    return pose;
+  }
+
+  const pulse = Math.sin(clock * 2.5 + phaseSeed) * 0.015;
+  pose.rootOffset = { x: 0, y: -0.12 + pulse, z: 0 };
+  pose.spine = { x: 0.34, y: 0, z: 0 };
+  pose.leftShoulder = { x: -0.55, y: 0.14, z: 0.24 };
+  pose.rightShoulder = { x: -0.55, y: -0.14, z: -0.24 };
+  pose.leftElbow = -0.68;
+  pose.rightElbow = -0.68;
+  pose.leftHip = { x: -0.38, y: 0.14, z: 0.2 };
+  pose.leftKnee = 0.65;
+  pose.rightHip = { x: -0.38, y: -0.14, z: -0.2 };
+  pose.rightKnee = 0.65;
+  return pose;
+}
+
+/**
  * Calm umpire standing pose with optional raised finger / six arms!
  */
 export function getUmpirePose(signal: 'none' | 'out' | 'six' | 'four' | 'wide', clock: number): CricketerPose {
   const pose = createNeutralPose();
-  pose.rootYaw = 0; // facing striker (+Z)
+  pose.rootYaw = 0;
   const breath = Math.sin(clock * 1.8) * 0.01;
   pose.spine = { x: 0.03 + breath, y: 0, z: 0 };
 

@@ -12,8 +12,15 @@ import {
 import { PITCH_PROFILES } from '../data/pitches';
 import { TEAMS } from '../data/teams';
 import { audioEngine } from '../engine/audio/audioEngine';
-import { computeAimOffsetRad, SHOT_CATALOG } from '../engine/batting/battingEngine';
+import { computeAimOffsetRad, resolveDirectionalShot } from '../engine/batting/battingEngine';
 import { generateDelivery } from '../engine/bowling/bowlingEngine';
+import {
+  assignFieldingRoles,
+  createFielderRuntimeStates,
+  predictPostHitTrajectory,
+  resetFieldersToFormation,
+  stepFieldingAI,
+} from '../engine/fielding/fieldingAI';
 import {
   createInitialBallState,
   executePlayerShot,
@@ -23,7 +30,13 @@ import {
 import { predictDeliveryPath } from '../engine/physics/trajectory';
 import { createWicketSet, resetWicketSet } from '../engine/physics/wicketCollision';
 import { useGameStore } from '../store/gameStore';
-import type { BallSimulationState, DeliverySpec, ShotType, StumpRigidState } from '../types/cricket';
+import type {
+  BallSimulationState,
+  DeliverySpec,
+  FielderRuntimeState,
+  ShotType,
+  StumpRigidState,
+} from '../types/cricket';
 import { CameraDirector } from './camera/CameraDirector';
 import {
   getBatterShotPose,
@@ -33,6 +46,7 @@ import {
   getUmpirePose,
 } from './characters/animations';
 import { CricketerModel } from './characters/CricketerModel';
+import { FielderGroup } from './characters/FielderGroup';
 import { BallRenderer } from './scene/BallRenderer';
 import { CricketStadium } from './scene/CricketStadium';
 import { EnvironmentRig } from './scene/EnvironmentRig';
@@ -50,6 +64,7 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
   const graphics = useGameStore((s) => s.graphics);
   const cameraMode = useGameStore((s) => s.cameraMode);
   const bowlerArchetype = useGameStore((s) => s.bowlerArchetype);
+  const fieldPlacements = useGameStore((s) => s.fieldPlacements);
   const showTrajectoryAid = useGameStore((s) => s.showTrajectoryAid);
   const paused = useGameStore((s) => s.paused);
 
@@ -65,6 +80,7 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
 
   // High-frequency mutable physics & animation refs (zero React re-renders in 240Hz loop!)
   const ballRef = useRef<BallSimulationState>(createInitialBallState());
+  const fieldersRef = useRef<FielderRuntimeState[]>(createFielderRuntimeStates(fieldPlacements));
   const strikerStumpsRef = useRef<StumpRigidState[]>(createWicketSet('striker', FIELD.STRIKER_STUMPS_Z));
   const bowlerStumpsRef = useRef<StumpRigidState[]>(createWicketSet('bowler', FIELD.BOWLER_STUMPS_Z));
   const activeDeliveryRef = useRef<DeliverySpec | null>(null);
@@ -83,15 +99,23 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
   const batterShuffleSpeedRef = useRef<number>(0);
   const heldMoveRef = useRef<{ left: boolean; right: boolean }>({ left: false, right: false });
 
-  // Track held Left/Right or A/D keys for smooth continuous batsman crease movement
+  // Sync live fielder coordinates whenever formation or drag-and-drop placement changes
+  useEffect(() => {
+    const b = ballRef.current;
+    if (b.phase !== 'hit') {
+      resetFieldersToFormation(fieldersRef.current, fieldPlacements);
+    }
+  }, [fieldPlacements]);
+
+  // Track held A / D keys for smooth batsman crease movement (Arrow keys are directional batting!)
   useEffect(() => {
     const onDown = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') heldMoveRef.current.left = true;
-      if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') heldMoveRef.current.right = true;
+      if (e.key === 'a' || e.key === 'A') heldMoveRef.current.left = true;
+      if (e.key === 'd' || e.key === 'D') heldMoveRef.current.right = true;
     };
     const onUp = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') heldMoveRef.current.left = false;
-      if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') heldMoveRef.current.right = false;
+      if (e.key === 'a' || e.key === 'A') heldMoveRef.current.left = false;
+      if (e.key === 'd' || e.key === 'D') heldMoveRef.current.right = false;
     };
     const onBlur = () => {
       heldMoveRef.current.left = false;
@@ -155,6 +179,7 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
 
     resetWicketSet(strikerStumpsRef.current);
     resetWicketSet(bowlerStumpsRef.current);
+    resetFieldersToFormation(fieldersRef.current, state.fieldPlacements);
     umpireSignalRef.current = 'none';
     shotAnimActiveRef.current = false;
 
@@ -162,6 +187,9 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
     b.phase = 'runup';
     b.wasHit = false;
     b.hitStumps = false;
+    b.caughtByFielderId = null;
+    b.stoppedByFielderId = null;
+    b.throwActive = false;
     b.outcome = 'none';
     b.trail = [];
     b.landingPrediction = pred.bouncePoint;
@@ -192,7 +220,8 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
     audioEngine.unlock();
 
     const state = useGameStore.getState();
-    const shot = SHOT_CATALOG[state.selectedShot];
+    const resolved = resolveDirectionalShot(state.shotDirection, state.shotModifier, state.cameraMode);
+    const shot = resolved.spec;
     const batter = TEAMS.albion.players[state.strikerIndex] ?? TEAMS.albion.players[0];
 
     // Always play crisp shot swing animation even on shadow practice
@@ -214,9 +243,16 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
           if (timing === 'perfect' && exitSpeedKmh > 105) {
             crowdExcitementRef.current = Math.max(crowdExcitementRef.current, 0.72);
           }
+          // Predict aerodynamic path & assign primary chaser + backup fielder immediately!
+          const pitch = PITCH_PROFILES[state.pitchType];
+          const pred = predictPostHitTrajectory(ballRef.current, pitch);
+          assignFieldingRoles(fieldersRef.current, ballRef.current, pred);
         },
       },
       state.batterOffsetX,
+      state.shotModifier,
+      resolved.directionRad,
+      state.shotDirection,
     );
 
     if (res.attempted) {
@@ -371,6 +407,68 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
           },
         },
       );
+      // Step intelligent 9-fielder AI in Match mode (catches, dives, slides, stops & throws!)
+      if (store.mode === 'match' || store.screen !== 'match') {
+        const fldEvt = stepFieldingAI(fieldersRef.current, b, PHYSICS.FIXED_DT);
+        if (fldEvt) {
+          if (fldEvt.type === 'caught') {
+            b.phase = 'dead';
+            b.outcome = 'caught';
+            b.runsScored = 0;
+            b.deadTimer = 0;
+            b.commentary = fldEvt.commentary;
+            umpireSignalRef.current = 'out';
+            crowdExcitementRef.current = 1.0;
+            audioEngine.playCrowdReaction('wicket');
+            store.setBallPhase('dead');
+            store.setTimingGauge(false, 0);
+            if (activeDeliveryRef.current) {
+              store.recordBallOutcome({
+                outcome: 'caught',
+                runs: 0,
+                commentary: fldEvt.commentary,
+                delivery: activeDeliveryRef.current,
+                shot: b.shotPlayed,
+                timing: b.timingQuality,
+                exitSpeedKmh: b.exitSpeedKmh,
+                hitPoint: b.hitPoint,
+                landingPoint: { ...b.position },
+                bouncePoint: b.bouncePoint,
+              });
+            }
+          } else if (fldEvt.type === 'stop') {
+            b.phase = 'dead';
+            b.outcome = fldEvt.outcome;
+            b.runsScored = fldEvt.runs;
+            b.deadTimer = 0;
+            b.commentary = fldEvt.commentary;
+            if (fldEvt.runs >= 2) {
+              crowdExcitementRef.current = 0.55;
+              audioEngine.playCrowdReaction('cheer');
+            }
+            store.setBallPhase('dead');
+            store.setTimingGauge(false, 0);
+            if (activeDeliveryRef.current) {
+              store.recordBallOutcome({
+                outcome: fldEvt.outcome,
+                runs: fldEvt.runs,
+                commentary: fldEvt.commentary,
+                delivery: activeDeliveryRef.current,
+                shot: b.shotPlayed,
+                timing: b.timingQuality,
+                exitSpeedKmh: b.exitSpeedKmh,
+                hitPoint: b.hitPoint,
+                landingPoint: { ...b.position },
+                bouncePoint: b.bouncePoint,
+              });
+            }
+          } else if (fldEvt.type === 'misfield') {
+            store.setCommentary(fldEvt.commentary);
+            audioEngine.playCrowdReaction('ooh');
+          }
+        }
+      }
+
       physicsAccumRef.current -= PHYSICS.FIXED_DT;
       steps++;
     }
@@ -542,6 +640,11 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
         castShadow={graphics !== 'low'}
         poseGetter={(clock) => getKeeperPose(clock)}
       />
+
+      {/* All 9 Intelligent AI Outfielders */}
+      {(mode === 'match' || screen !== 'match') && (
+        <FielderGroup fieldersRef={fieldersRef} castShadow={graphics !== 'low'} />
+      )}
 
       {/* Main Standing Umpire */}
       {(mode !== 'nets' || screen !== 'match') && (

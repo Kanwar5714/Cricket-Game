@@ -4,6 +4,8 @@ import type {
   DeliveryOutcome,
   DeliverySpec,
   PitchProfile,
+  ShotDirection,
+  ShotModifier,
   ShotSpec,
   StumpRigidState,
 } from '../../types/cricket';
@@ -47,6 +49,13 @@ export function createInitialBallState(): BallSimulationState {
     timingQuality: null,
     timingErrorMs: null,
     shotPlayed: null,
+    shotDirection: null,
+    shotModifier: 'balanced',
+    edgeType: 'none',
+    hitTimeSec: 0,
+    stoppedByFielderId: null,
+    caughtByFielderId: null,
+    throwActive: false,
     deadTimer: 0,
     commentary: 'Field is set. Bowler ready at the top of the mark.',
   };
@@ -87,6 +96,13 @@ export function launchDeliveryBall(
   ball.timingQuality = null;
   ball.timingErrorMs = null;
   ball.shotPlayed = null;
+  ball.shotDirection = null;
+  ball.shotModifier = 'balanced';
+  ball.edgeType = 'none';
+  ball.hitTimeSec = 0;
+  ball.stoppedByFielderId = null;
+  ball.caughtByFielderId = null;
+  ball.throwActive = false;
   ball.deadTimer = 0;
 }
 
@@ -102,6 +118,9 @@ export function executePlayerShot(
   aimOffsetRad: number,
   callbacks?: SimulationCallbacks,
   batterOffsetX = 0,
+  shotModifier: ShotModifier = 'balanced',
+  directionOverrideRad?: number,
+  shotDirection?: ShotDirection,
 ): {
   attempted: boolean;
   contacted: boolean;
@@ -122,6 +141,8 @@ export function executePlayerShot(
   // Timing error: negative = swung early (before arrival), positive = swung late
   const timingErrorMs = (ball.elapsed - expectedArrivalTimeSec) * 1000;
   ball.shotPlayed = shot.type;
+  ball.shotDirection = shotDirection ?? null;
+  ball.shotModifier = shotModifier;
   ball.timingErrorMs = Math.round(timingErrorMs);
 
   const result = resolveBatBallImpact(
@@ -132,9 +153,12 @@ export function executePlayerShot(
     batterTimingRating,
     aimOffsetRad,
     batterOffsetX,
+    shotModifier,
+    directionOverrideRad,
   );
 
   ball.timingQuality = result.timingQuality;
+  ball.edgeType = result.edgeType;
 
   if (!result.contacted) {
     return {
@@ -150,18 +174,21 @@ export function executePlayerShot(
   ball.wasHit = true;
   ball.phase = 'hit';
   ball.hitPoint = { ...ball.position };
+  ball.hitTimeSec = ball.elapsed;
   ball.velocity = { ...result.exitVelocity };
   ball.spin = { ...result.exitSpin };
   ball.exitSpeedKmh = Math.round(result.exitSpeedKmh * 10) / 10;
   ball.bounceCount = 0; // reset bounce count post-hit to distinguish clean SIX from FOUR!
   ball.trail = [{ ...ball.position }];
 
+  const modLabel = shotModifier === 'lofted' ? 'Lofted ' : shotModifier === 'grounded' ? 'Grounded ' : '';
+  const dirLabel = shotDirection ? ` (${shotDirection.toUpperCase()})` : '';
   const commentary =
     result.edgeType !== 'none'
       ? `Thick ${result.edgeType.replace('_', ' ')}! Flies off the blade at ${ball.exitSpeedKmh.toFixed(0)} km/h.`
       : result.timingQuality === 'perfect'
-        ? `CRACK! Pure middle of the bat — ${shot.label} at ${ball.exitSpeedKmh.toFixed(0)} km/h!`
-        : `${shot.label} (${result.timingQuality}) — ${ball.exitSpeedKmh.toFixed(0)} km/h off the willow.`;
+        ? `CRACK! Pure middle — ${modLabel}${shot.label}${dirLabel} at ${ball.exitSpeedKmh.toFixed(0)} km/h!`
+        : `${modLabel}${shot.label}${dirLabel} (${result.timingQuality}) — ${ball.exitSpeedKmh.toFixed(0)} km/h off the willow.`;
 
   ball.commentary = commentary;
   callbacks?.onBatHit?.(ball.exitSpeedKmh, result.timingQuality, result.edgeType);
@@ -287,8 +314,8 @@ export function stepSimulation(
 
   ball.distanceFromCenter = horizontalDistance(ball.position.x, ball.position.z);
 
-  // Check boundary crossing after bat contact
-  if (ball.wasHit) {
+  // Check boundary crossing after bat contact (skip if fielder already caught or threw ball)
+  if (ball.wasHit && !ball.caughtByFielderId && !ball.throwActive) {
     const outside = isOutsideBoundary(
       ball.position.x,
       ball.position.z,

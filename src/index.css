@@ -907,6 +907,202 @@ kbd {
   flex-shrink: 0;
 }
 
+/* Directional Batting Controls (Arrows + Z/X) */
+.directional-dock {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--navy-glass);
+  border: 1px solid var(--border);
+  backdrop-filter: blur(10px);
+  pointer-events: auto;
+}
+
+.dir-dpad {
+  display: grid;
+  grid-template-columns: repeat(3, 30px);
+  grid-template-rows: repeat(2, 26px);
+  gap: 3px;
+}
+
+.dir-btn {
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e2e8f0;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.dir-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.dir-btn.active {
+  background: var(--gold);
+  border-color: var(--gold-bright);
+  color: #081221;
+  box-shadow: 0 0 12px rgba(212, 175, 55, 0.55);
+}
+
+.dir-up { grid-column: 2; grid-row: 1; }
+.dir-left { grid-column: 1; grid-row: 2; }
+.dir-down { grid-column: 2; grid-row: 2; }
+.dir-right { grid-column: 3; grid-row: 2; }
+
+.mod-column {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mod-row {
+  display: flex;
+  gap: 4px;
+}
+
+.mod-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e2e8f0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.mod-lofted.active {
+  background: #f97316;
+  border-color: #fdba74;
+  color: #fff;
+}
+
+.mod-grounded.active {
+  background: #10b981;
+  border-color: #6ee7b7;
+  color: #062218;
+}
+
+.mod-balanced.active {
+  background: #38bdf8;
+  border-color: #bae6fd;
+  color: #081221;
+}
+
+.active-shot-readout {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--gold-bright);
+  text-transform: uppercase;
+}
+
+/* Interactive Tactical Field Placement Modal */
+.field-modal-card {
+  width: min(860px, 95vw);
+}
+
+.field-modal-body {
+  display: grid;
+  grid-template-columns: 1.15fr 0.85fr;
+  gap: 16px;
+  padding: 16px 20px;
+}
+
+.field-svg-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0a1426;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  padding: 8px;
+}
+
+.field-editor-svg {
+  width: 100%;
+  max-height: 460px;
+  touch-action: none;
+}
+
+.field-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.formation-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.auto-tactics-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 10px 14px;
+  border-radius: 7px;
+  background: linear-gradient(135deg, #0284c7, #1d4ed8);
+  border: 1px solid #38bdf8;
+  color: #fff;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.fielder-inspector {
+  margin-top: auto;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+}
+
+.fi-title {
+  font-weight: 700;
+  font-size: 12.5px;
+  color: var(--gold-bright);
+  margin-bottom: 6px;
+}
+
+.fi-title span {
+  color: #cbd5e1;
+  font-weight: 500;
+}
+
+.fi-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: #e2e8f0;
+}
+
+.fi-empty {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+@media (max-width: 780px) {
+  .field-modal-body {
+    grid-template-columns: 1fr;
+  }
+}
+
 .move-control {
   display: flex;
   align-items: center;

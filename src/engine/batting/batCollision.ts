@@ -1,4 +1,4 @@
-import type { BallSimulationState, ShotSpec, TimingQuality, Vec3 } from '../../types/cricket';
+import type { BallSimulationState, ShotModifier, ShotSpec, TimingQuality, Vec3 } from '../../types/cricket';
 import { clamp, lerp, msToKmh } from '../physics/vector';
 
 export interface BatContactEvaluation {
@@ -30,6 +30,8 @@ export function resolveBatBallImpact(
   batterTimingRating: number,
   aimOffsetRad = 0, // player manual aim adjustment (-0.45..+0.45 rad)
   batterOffsetX = 0, // batsman lateral crease shift in meters (+ = off-side, - = leg-side)
+  modifier: ShotModifier = 'balanced', // Z = lofted, X = grounded, none = balanced
+  directionOverrideRad?: number, // exact directional angle from UP/DOWN/LEFT/RIGHT arrows
 ): BatContactEvaluation {
   if (shot.type === 'leave') {
     return {
@@ -108,10 +110,11 @@ export function resolveBatBallImpact(
   }
 
   // Direction angle: 0 rad = straight back past bowler (-Z), +rad = off-side (+X), -rad = leg-side (-X)
-  let dirRad = shot.baseDirectionRad + aimOffsetRad;
+  let dirRad = (directionOverrideRad !== undefined ? directionOverrideRad : shot.baseDirectionRad) + aimOffsetRad;
 
-  // Early contact drags the ball toward leg-side (-X); late contact pushes toward off-side (+X)
-  const timingDirShift = clamp(timingErrorMs / 150, -1, 1) * 0.34;
+  // Early contact drags slightly toward leg-side (-X); late contact pushes toward off-side (+X)
+  // Keep directional shift tight so Arrow Keys ALWAYS drive ball toward the chosen sector!
+  const timingDirShift = clamp(timingErrorMs / 180, -1, 1) * (directionOverrideRad !== undefined ? 0.16 : 0.34);
   dirRad += timingDirShift;
 
   // Edge deflections shoot behind square or pop straight up
@@ -134,42 +137,64 @@ export function resolveBatBallImpact(
   let exitSpeedMs: number;
   let elevDeg: number;
 
-  if (shot.type === 'defensive') {
+  if (shot.type === 'defensive' && modifier !== 'lofted') {
     // Soft hands dead-bat: absorb pace and drop ball gently near the pitch
-    exitSpeedMs = lerp(2.2, 6.2, sweetSpotFactor) * (0.85 + 0.15 * (incomingSpeed / 36));
-    elevDeg = edgeType === 'top_edge' ? 42 : lerp(-6, 6, Math.random());
+    exitSpeedMs = lerp(2.6, 6.8, sweetSpotFactor) * (0.85 + 0.15 * (incomingSpeed / 36));
+    elevDeg = edgeType === 'top_edge' ? 38 : modifier === 'grounded' ? -1.5 : lerp(-4, 4, Math.random());
   } else if (edgeType !== 'none') {
     if (edgeType === 'top_edge') {
       exitSpeedMs = lerp(14, 21, sweetSpotFactor) + incomingSpeed * 0.12;
-      elevDeg = 52 + Math.random() * 14;
+      elevDeg = modifier === 'grounded' ? 24 + Math.random() * 8 : 50 + Math.random() * 14;
     } else {
       exitSpeedMs = incomingSpeed * lerp(0.45, 0.72, sweetSpotFactor) + 5;
-      elevDeg = 8 + Math.random() * 18;
+      elevDeg = modifier === 'grounded' ? 3 + Math.random() * 6 : 10 + Math.random() * 16;
     }
   } else {
     // Full cricket stroke: momentum transfer from swing speed + incoming ball restitution
-    const baseSwingEnergy = shot.swingSpeed * shot.powerMultiplier * powerSkill;
+    const modPowerBoost = modifier === 'lofted' ? 1.18 : modifier === 'grounded' ? 0.96 : 1.0;
+    const baseSwingEnergy = shot.swingSpeed * shot.powerMultiplier * powerSkill * modPowerBoost;
     const timingPowerBoost =
-      timingQuality === 'perfect' ? 1.18 : timingQuality === 'good' ? 0.96 : 0.72;
+      timingQuality === 'perfect' ? 1.18 : timingQuality === 'good' ? 0.97 : 0.74;
     const restitutionTerm = incomingSpeed * 0.36;
 
     // Slight variance so identical inputs never feel robotic
     const microVar = 0.96 + Math.random() * 0.08;
-    exitSpeedMs = (baseSwingEnergy * 0.82 + restitutionTerm) * timingPowerBoost * clamp(0.62 + 0.45 * sweetSpotFactor, 0.4, 1.08) * microVar;
-    exitSpeedMs = clamp(exitSpeedMs, 7.5, 42.5); // max ~153 km/h screamer
+    exitSpeedMs =
+      (baseSwingEnergy * 0.82 + restitutionTerm) *
+      timingPowerBoost *
+      clamp(0.62 + 0.45 * sweetSpotFactor, 0.42, 1.08) *
+      microVar;
+    exitSpeedMs = clamp(exitSpeedMs, 9.0, modifier === 'lofted' ? 44.0 : 39.5);
 
-    // Elevation responds to shot type + timing (early loft tends to sky, perfect drive stays crisp)
-    elevDeg = shot.baseElevationDeg;
-    if (shot.category === 'loft') {
-      elevDeg = timingQuality === 'perfect'
-        ? lerp(25, 33, Math.random())
-        : lerp(36, 52, clamp(absErr / edgeWindow, 0, 1));
-    } else if (timingQuality === 'early') {
-      elevDeg += 10 + Math.random() * 8; // chipped in the air
-    } else if (timingQuality === 'perfect') {
-      elevDeg = clamp(elevDeg - 1.5, -2, 26); // kept nicely along the turf
+    // Explicit Z (Lofted) / X (Grounded) / Balanced launch-angle physics
+    if (modifier === 'lofted') {
+      // Attacking aerial shot with crisp hang time: clear inner ring, contestable by deep riders, SIX capable!
+      elevDeg =
+        timingQuality === 'perfect'
+          ? lerp(26, 33, Math.random())
+          : timingQuality === 'good'
+            ? lerp(30, 39, Math.random())
+            : lerp(38, 49, clamp(absErr / edgeWindow, 0, 1));
+    } else if (modifier === 'grounded') {
+      // Strictly grounded carpet drive hugging the turf to pierce gaps between inner-circle fielders
+      elevDeg =
+        timingQuality === 'perfect'
+          ? lerp(0.4, 2.6, Math.random())
+          : lerp(1.2, 4.8, clamp(absErr / goodWindow, 0, 1));
+    } else {
+      elevDeg = shot.baseElevationDeg;
+      if (shot.category === 'loft') {
+        elevDeg =
+          timingQuality === 'perfect'
+            ? lerp(25, 32, Math.random())
+            : lerp(34, 48, clamp(absErr / edgeWindow, 0, 1));
+      } else if (timingQuality === 'early') {
+        elevDeg += 8 + Math.random() * 6;
+      } else if (timingQuality === 'perfect') {
+        elevDeg = clamp(elevDeg - 1.2, 0.5, 22);
+      }
+      elevDeg += lengthPenalty * 8;
     }
-    elevDeg += lengthPenalty * 14;
   }
 
   const elevRad = (elevDeg * Math.PI) / 180;
@@ -182,10 +207,10 @@ export function resolveBatBallImpact(
     z: dirZ * horizSpeed,
   };
 
-  // Realistic spin off the bat (backspin gives lofted sixes authentic hang & carry!)
+  // Realistic spin off the bat (backspin gives lofted shots authentic hang time & carry!)
   const exitSpin: Vec3 =
-    shot.category === 'loft'
-      ? { x: -dirZ * -28, y: timingErrorMs * -0.05, z: dirX * -28 }
+    modifier === 'lofted' || shot.category === 'loft'
+      ? { x: -dirZ * -30, y: timingErrorMs * -0.05, z: dirX * -30 }
       : { x: 0, y: timingErrorMs * -0.08, z: 0 };
 
   return {

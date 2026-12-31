@@ -24,4 +24,10 @@ npm install
 npm test        # Headless physics verification suite
 npm run dev     # Start local Vite dev server
 npm run build   # Type-check & production bundle
+
+to run 
+
+cd /home/local/Workspace/cricket/Cricket-Game
+export PATH="/home/local/.local/share/fnm/node-versions/v20.20.2/installation/bin:$PATH"
+npm run dev
 ```

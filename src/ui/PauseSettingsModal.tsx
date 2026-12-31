@@ -137,10 +137,10 @@ export function PauseSettingsModal() {
           </div>
 
           <div className="controls-guide">
-            <div className="guide-item"><kbd>SPACE</kbd> Bowl next ball / Swing selected shot</div>
-            <div className="guide-item"><kbd>1–9</kbd> / <kbd>E</kbd> Select shot (or instant swing mid-ball)</div>
-            <div className="guide-item"><kbd>A / D</kbd> or <kbd>← / →</kbd> Move batsman left / right</div>
-            <div className="guide-item"><kbd>Z / X</kbd> Shot aim • <kbd>R</kbd> Reset guard • <kbd>C</kbd> Camera</div>
+            <div className="guide-item"><kbd>↑ ↓ ← →</kbd> Directional batting shot</div>
+            <div className="guide-item"><kbd>Z</kbd> Lofted • <kbd>X</kbd> Grounded • <kbd>B</kbd> Balanced</div>
+            <div className="guide-item"><kbd>A / D</kbd> Move batsman left / right • <kbd>R</kbd> Reset guard</div>
+            <div className="guide-item"><kbd>SPACE</kbd> Bowl / Swing • <kbd>F</kbd> Field Map • <kbd>C</kbd> Camera</div>
           </div>
         </div>
 

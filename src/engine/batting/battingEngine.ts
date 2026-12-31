@@ -1,4 +1,4 @@
-import type { ShotSpec, ShotType } from '../../types/cricket';
+import type { CameraMode, ShotDirection, ShotModifier, ShotSpec, ShotType } from '../../types/cricket';
 
 /**
  * Full Stage 1 shot catalog with ICC-inspired biomechanics, optimal pitch zones,
@@ -220,4 +220,97 @@ export const PLAYABLE_SHOT_ORDER: ShotType[] = [
  */
 export function computeAimOffsetRad(aimInput: number): number {
   return Math.max(-0.42, Math.min(0.42, aimInput * 0.42));
+}
+
+export interface ResolvedDirectionalShot {
+  shotType: ShotType;
+  spec: ShotSpec;
+  directionRad: number; // around Y from straight (-Z): + = off-side (+X), - = leg-side (-X)
+  modifier: ShotModifier;
+  label: string;
+}
+
+/**
+ * Resolves Arrow-key directional batting input + Z (lofted) / X (grounded) modifier
+ * into a concrete shot specification and exact exit direction angle.
+ *
+ * Camera-aware sign convention so LEFT always sends the ball toward the LEFT side
+ * of the player's screen and RIGHT sends it toward the RIGHT side:
+ *   - Broadcast / Bowler cam (looking +Z): screen-left = +X (off-side), screen-right = -X (leg-side)
+ *   - Batsman cam (looking -Z): screen-left = -X (leg-side), screen-right = +X (off-side)
+ */
+export function resolveDirectionalShot(
+  direction: ShotDirection,
+  modifier: ShotModifier,
+  cameraMode: CameraMode = 'broadcast',
+): ResolvedDirectionalShot {
+  // Determine whether screen-left is off-side (+X) or leg-side (-X)
+  const isBatsmanPerspective = cameraMode === 'batsman';
+  const leftIsOffSide = !isBatsmanPerspective;
+
+  const modPrefix =
+    modifier === 'lofted' ? 'Lofted ' : modifier === 'grounded' ? 'Grounded ' : '';
+
+  if (direction === 'up') {
+    const shotType: ShotType = modifier === 'lofted' ? 'lofted_drive' : 'straight_drive';
+    return {
+      shotType,
+      spec: SHOT_CATALOG[shotType],
+      directionRad: 0.0,
+      modifier,
+      label: `${modPrefix}Straight Drive`,
+    };
+  }
+
+  if (direction === 'down') {
+    if (modifier === 'grounded') {
+      return {
+        shotType: 'defensive',
+        spec: SHOT_CATALOG.defensive,
+        directionRad: 0.06,
+        modifier,
+        label: 'Grounded Back-Foot Defense',
+      };
+    }
+    if (modifier === 'lofted') {
+      return {
+        shotType: 'back_foot_punch',
+        spec: SHOT_CATALOG.back_foot_punch,
+        directionRad: 0.14,
+        modifier,
+        label: 'Lofted Back-Foot Shot',
+      };
+    }
+    return {
+      shotType: 'back_foot_punch',
+      spec: SHOT_CATALOG.back_foot_punch,
+      directionRad: 0.18,
+      modifier,
+      label: 'Back-Foot Shot',
+    };
+  }
+
+  // LEFT or RIGHT directional shots
+  const hittingOffSide = direction === 'left' ? leftIsOffSide : !leftIsOffSide;
+  const sideLabel = direction === 'left' ? 'Left' : 'Right';
+
+  if (hittingOffSide) {
+    // Off-side (+X): Cover Drive / Lofted Cover
+    return {
+      shotType: 'cover_drive',
+      spec: SHOT_CATALOG.cover_drive,
+      directionRad: 0.88, // crisp cover / extra-cover gap (+X, -Z)
+      modifier,
+      label: `${modPrefix}${sideLabel} Cover Drive`,
+    };
+  } else {
+    // Leg-side (-X): On-Drive / Mid-wicket / Pull
+    return {
+      shotType: 'on_drive',
+      spec: SHOT_CATALOG.on_drive,
+      directionRad: -0.92, // crisp mid-wicket / on-drive gap (-X, -Z)
+      modifier,
+      label: `${modPrefix}${sideLabel} Leg Drive`,
+    };
+  }
 }
