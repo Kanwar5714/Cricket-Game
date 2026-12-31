@@ -5,6 +5,8 @@ import {
   recommendFormation,
 } from '../data/fielding';
 import { TEAMS } from '../data/teams';
+import { BASE_TIMING_THRESHOLDS, type TimingThresholds } from '../engine/batting/timingEngine';
+import type { ShotTelemetrySnapshot } from '../engine/physics/trajectoryTelemetry';
 import type {
   BallLogEntry,
   BallPhase,
@@ -15,6 +17,7 @@ import type {
   DeliveryKind,
   DeliveryOutcome,
   DeliverySpec,
+  DifficultyLevel,
   FieldFormationId,
   FielderPlacement,
   GameMode,
@@ -25,6 +28,7 @@ import type {
   ShotModifier,
   ShotType,
   TimingQuality,
+  TimingZone,
   Vec3,
   WeatherType,
 } from '../types/cricket';
@@ -42,6 +46,7 @@ export interface GameState {
   mode: GameMode;
   weather: WeatherType;
   pitchType: PitchType;
+  difficulty: DifficultyLevel;
   graphics: GraphicsQuality;
   cameraMode: CameraMode;
   bowlerArchetype: BowlerArchetype;
@@ -83,7 +88,13 @@ export interface GameState {
   commentary: string;
   timingGaugeProgress: number; // 0 = release, 1 = optimal arrival
   timingGaugeActive: boolean;
+  timingMarkerPct: number; // 0..100 (50% = exact 0ms PERFECT center)
+  timingFrozen: boolean;
+  timingActiveZone: TimingZone | null;
+  timingCallout: string | null;
+  timingThresholds: TimingThresholds;
   banner: LiveFeedbackBanner | null;
+  shotTelemetry: ShotTelemetrySnapshot | null;
   deliveryTriggerCounter: number;
   shotTriggerCounter: number;
   resetCounter: number;
@@ -94,6 +105,7 @@ export interface GameState {
   startGame: (mode: GameMode) => void;
   setWeather: (weather: WeatherType) => void;
   setPitchType: (pitch: PitchType) => void;
+  setDifficulty: (difficulty: DifficultyLevel) => void;
   setGraphics: (graphics: GraphicsQuality) => void;
   setCameraMode: (mode: CameraMode) => void;
   setBowlerArchetype: (arch: BowlerArchetype) => void;
@@ -122,6 +134,10 @@ export interface GameState {
   setBallPhase: (phase: BallPhase) => void;
   setCurrentDelivery: (delivery: DeliverySpec | null) => void;
   setTimingGauge: (active: boolean, progress: number) => void;
+  setTimingMeterLive: (active: boolean, markerPct: number, thresholds?: TimingThresholds) => void;
+  freezeTimingResult: (zone: TimingZone, callout: string, errorMs: number, markerPct: number) => void;
+  resetTimingMeter: () => void;
+  setShotTelemetry: (snapshot: ShotTelemetrySnapshot | null) => void;
   setCommentary: (text: string) => void;
   pushBanner: (banner: Omit<LiveFeedbackBanner, 'id' | 'timestamp'>) => void;
   clearBanner: () => void;
@@ -170,6 +186,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   mode: 'match',
   weather: 'evening',
   pitchType: 'green',
+  difficulty: 'professional',
   graphics: 'high',
   cameraMode: 'broadcast',
   bowlerArchetype: 'fast',
@@ -209,7 +226,13 @@ export const useGameStore = create<GameState>((set, get) => ({
   commentary: 'Stadium packed. Tap Bowl / SPACE to start the over!',
   timingGaugeProgress: 0,
   timingGaugeActive: false,
+  timingMarkerPct: 5,
+  timingFrozen: false,
+  timingActiveZone: null,
+  timingCallout: null,
+  timingThresholds: { ...BASE_TIMING_THRESHOLDS, windowScale: 1 },
   banner: null,
+  shotTelemetry: null,
   deliveryTriggerCounter: 0,
   shotTriggerCounter: 0,
   resetCounter: 0,
@@ -234,7 +257,9 @@ export const useGameStore = create<GameState>((set, get) => ({
       batterStats: makeInitialBatters(),
       bowlerStats: makeInitialBowlers(),
       recentBalls: [],
-      selectedShot: 'cover_drive',
+      selectedShot: 'straight_drive',
+      shotDirection: 'up',
+      shotModifier: 'balanced',
       aimOffset: 0,
       batterOffsetX: 0,
       ballPhase: 'ready',
@@ -252,6 +277,7 @@ export const useGameStore = create<GameState>((set, get) => ({
 
   setWeather: (weather) => set({ weather }),
   setPitchType: (pitchType) => set({ pitchType }),
+  setDifficulty: (difficulty) => set({ difficulty }),
   setGraphics: (graphics) => set({ graphics }),
   setCameraMode: (cameraMode) => set({ cameraMode }),
   setBowlerArchetype: (bowlerArchetype) =>
@@ -346,6 +372,31 @@ export const useGameStore = create<GameState>((set, get) => ({
     }),
   setTimingGauge: (timingGaugeActive, timingGaugeProgress) =>
     set({ timingGaugeActive, timingGaugeProgress }),
+  setTimingMeterLive: (timingGaugeActive, timingMarkerPct, thresholds) =>
+    set((s) => ({
+      timingGaugeActive,
+      timingMarkerPct,
+      timingFrozen: false,
+      timingThresholds: thresholds ?? s.timingThresholds,
+    })),
+  freezeTimingResult: (timingActiveZone, timingCallout, lastTimingErrorMs, timingMarkerPct) =>
+    set({
+      timingFrozen: true,
+      timingGaugeActive: true,
+      timingActiveZone,
+      timingCallout,
+      lastTimingErrorMs,
+      timingMarkerPct,
+    }),
+  resetTimingMeter: () =>
+    set({
+      timingGaugeActive: false,
+      timingFrozen: false,
+      timingActiveZone: null,
+      timingCallout: null,
+      timingMarkerPct: 5,
+    }),
+  setShotTelemetry: (shotTelemetry) => set({ shotTelemetry }),
   setCommentary: (commentary) => set({ commentary }),
 
   pushBanner: (b) => {

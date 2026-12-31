@@ -1,5 +1,6 @@
 import type { BallSimulationState, ShotModifier, ShotSpec, TimingQuality, Vec3 } from '../../types/cricket';
 import { clamp, lerp, msToKmh } from '../physics/vector';
+import { classifyTimingZone, computeTimingThresholds, type TimingThresholds } from './timingEngine';
 
 export interface BatContactEvaluation {
   contacted: boolean;
@@ -32,6 +33,7 @@ export function resolveBatBallImpact(
   batterOffsetX = 0, // batsman lateral crease shift in meters (+ = off-side, - = leg-side)
   modifier: ShotModifier = 'balanced', // Z = lofted, X = grounded, none = balanced
   directionOverrideRad?: number, // exact directional angle from UP/DOWN/LEFT/RIGHT arrows
+  timingThresholds?: TimingThresholds, // difficulty/delivery/pitch-scaled 5-zone thresholds
 ): BatContactEvaluation {
   if (shot.type === 'leave') {
     return {
@@ -46,13 +48,17 @@ export function resolveBatBallImpact(
     };
   }
 
-  // Skill widens the crisp timing window realistically
-  const skillScale = 0.8 + (batterTimingRating / 100) * 0.42; // 0.8..1.22
-  const perfectWindow = 32 * skillScale; // ±38ms at 90 rating
-  const goodWindow = 78 * skillScale; // ±95ms
-  const edgeWindow = 138 * skillScale; // ±165ms
-
+  // Use real configurable 5-zone timing thresholds (scaled by difficulty, pace, swing, seam, spin & skill)
+  const thresholds =
+    timingThresholds ??
+    computeTimingThresholds({
+      difficulty: 'professional',
+      batterTimingRating,
+    });
+  const zoneInfo = classifyTimingZone(timingErrorMs, thresholds);
   const absErr = Math.abs(timingErrorMs);
+  const missThresholdMs = thresholds.earlyLateMs + 72; // beyond ~192ms on Pro = clean swing-and-miss
+  const edgeWindow = thresholds.earlyLateMs;
 
   // Check shot-vs-line/length suitability (e.g., pulling a yorker or driving a bouncer loses sweet spot)
   const bz = ball.bouncePoint ? ball.bouncePoint.z : ball.position.z - 2.0;
@@ -78,8 +84,8 @@ export function resolveBatBallImpact(
 
   const suitabilityPenalty = clamp(lengthPenalty + linePenalty, 0, 0.72);
 
-  // Complete swing-and-miss
-  if (absErr > edgeWindow * 1.18 || (absErr > edgeWindow * 0.85 && suitabilityPenalty > 0.5)) {
+  // Complete swing-and-miss when severely early or late beyond physical contact envelope
+  if (absErr > missThresholdMs || (absErr > thresholds.earlyLateMs + 34 && suitabilityPenalty > 0.5)) {
     return {
       contacted: false,
       timingQuality: 'missed',
@@ -92,30 +98,41 @@ export function resolveBatBallImpact(
     };
   }
 
-  // Classify timing & sweet-spot quality
-  let timingQuality: TimingQuality;
+  // Real 5-zone timing outcome -> sweet spot & edge physics (zero random PERFECT results!)
+  let timingQuality: TimingQuality = zoneInfo.zone;
   let sweetSpotFactor: number;
   let edgeType: BatContactEvaluation['edgeType'] = 'none';
 
-  if (absErr <= perfectWindow && suitabilityPenalty < 0.28) {
-    timingQuality = 'perfect';
-    sweetSpotFactor = clamp(1.0 - (absErr / perfectWindow) * 0.12 - suitabilityPenalty * 0.35, 0.78, 1);
-  } else if (absErr <= goodWindow) {
-    timingQuality = timingErrorMs < -perfectWindow * 1.4 ? 'early' : timingErrorMs > perfectWindow * 1.4 ? 'late' : 'good';
-    sweetSpotFactor = clamp(0.86 - (absErr / goodWindow) * 0.28 - suitabilityPenalty * 0.45, 0.38, 0.88);
+  if (zoneInfo.zone === 'perfect') {
+    if (suitabilityPenalty < 0.34) {
+      sweetSpotFactor = clamp(1.0 - (absErr / thresholds.perfectMs) * 0.14 - suitabilityPenalty * 0.32, 0.78, 1);
+    } else {
+      sweetSpotFactor = clamp(0.72 - suitabilityPenalty * 0.3, 0.46, 0.72);
+    }
+  } else if (zoneInfo.zone === 'early') {
+    sweetSpotFactor = clamp(0.74 - suitabilityPenalty * 0.35, 0.36, 0.78);
+    if (suitabilityPenalty > 0.32 || absErr > thresholds.perfectMs + 42) {
+      edgeType = 'top_edge';
+    }
+  } else if (zoneInfo.zone === 'late') {
+    sweetSpotFactor = clamp(0.72 - suitabilityPenalty * 0.35, 0.34, 0.76);
+    if (suitabilityPenalty > 0.32 || absErr > thresholds.perfectMs + 42) {
+      edgeType = 'inside_edge';
+    }
+  } else if (zoneInfo.zone === 'too_early') {
+    sweetSpotFactor = clamp(0.36 - suitabilityPenalty * 0.2, 0.14, 0.38);
+    edgeType = 'top_edge';
   } else {
-    timingQuality = 'edge';
-    sweetSpotFactor = clamp(0.32 - (absErr - goodWindow) / (edgeWindow * 2.2), 0.1, 0.32);
-    edgeType = timingErrorMs > 0 ? 'thick_edge' : timingErrorMs < -edgeWindow * 0.6 ? 'top_edge' : 'inside_edge';
+    // too_late
+    sweetSpotFactor = clamp(0.34 - suitabilityPenalty * 0.2, 0.12, 0.36);
+    edgeType = 'thick_edge';
   }
 
   // Direction angle: 0 rad = straight back past bowler (-Z), +rad = off-side (+X), -rad = leg-side (-X)
   let dirRad = (directionOverrideRad !== undefined ? directionOverrideRad : shot.baseDirectionRad) + aimOffsetRad;
 
-  // Early contact drags slightly toward leg-side (-X); late contact pushes toward off-side (+X)
-  // Keep directional shift tight so Arrow Keys ALWAYS drive ball toward the chosen sector!
-  const timingDirShift = clamp(timingErrorMs / 180, -1, 1) * (directionOverrideRad !== undefined ? 0.16 : 0.34);
-  dirRad += timingDirShift;
+  // Apply realistic early/late directional shift from zone classification
+  dirRad += zoneInfo.directionJitterRad * (directionOverrideRad !== undefined ? 0.45 : 0.85);
 
   // Edge deflections shoot behind square or pop straight up
   if (edgeType === 'thick_edge') {
@@ -153,8 +170,7 @@ export function resolveBatBallImpact(
     // Full cricket stroke: momentum transfer from swing speed + incoming ball restitution
     const modPowerBoost = modifier === 'lofted' ? 1.18 : modifier === 'grounded' ? 0.96 : 1.0;
     const baseSwingEnergy = shot.swingSpeed * shot.powerMultiplier * powerSkill * modPowerBoost;
-    const timingPowerBoost =
-      timingQuality === 'perfect' ? 1.18 : timingQuality === 'good' ? 0.97 : 0.74;
+    const timingPowerBoost = zoneInfo.powerFactor;
     const restitutionTerm = incomingSpeed * 0.36;
 
     // Slight variance so identical inputs never feel robotic
@@ -172,7 +188,7 @@ export function resolveBatBallImpact(
       elevDeg =
         timingQuality === 'perfect'
           ? lerp(26, 33, Math.random())
-          : timingQuality === 'good'
+          : timingQuality === 'early' || timingQuality === 'late'
             ? lerp(30, 39, Math.random())
             : lerp(38, 49, clamp(absErr / edgeWindow, 0, 1));
     } else if (modifier === 'grounded') {
@@ -180,7 +196,7 @@ export function resolveBatBallImpact(
       elevDeg =
         timingQuality === 'perfect'
           ? lerp(0.4, 2.6, Math.random())
-          : lerp(1.2, 4.8, clamp(absErr / goodWindow, 0, 1));
+          : lerp(1.2, 4.8, clamp(absErr / Math.max(1, edgeWindow), 0, 1));
     } else {
       elevDeg = shot.baseElevationDeg;
       if (shot.category === 'loft') {

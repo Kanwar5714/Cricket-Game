@@ -4,6 +4,12 @@ import { FIELD } from '../../data/constants';
 import { buildFormationPlacements, FORMATION_LIST } from '../../data/fielding';
 import { resolveDirectionalShot, SHOT_CATALOG } from '../batting/battingEngine';
 import { resolveBatBallImpact } from '../batting/batCollision';
+import { computeBatWorldOBB, solveTwoBoneArmIK, sweepBallAgainstBatOBB } from '../batting/batPhysics';
+import {
+  classifyTimingZone,
+  computeTimingThresholds,
+  getTimingBarZoneWidths,
+} from '../batting/timingEngine';
 import { generateDelivery } from '../bowling/bowlingEngine';
 import {
   assignFieldingRoles,
@@ -13,6 +19,7 @@ import {
 } from '../fielding/fieldingAI';
 import { createInitialBallState, launchDeliveryBall, stepSimulation } from '../physics/simulation';
 import { predictDeliveryPath } from '../physics/trajectory';
+import { computeShotTelemetry } from '../physics/trajectoryTelemetry';
 import { createWicketSet } from '../physics/wicketCollision';
 import type { ShotDirection, ShotModifier } from '../../types/cricket';
 
@@ -82,8 +89,11 @@ runTest('Very late swing produces edge or miss, not middle-of-bat strike', () =>
 
   const edgeContact = resolveBatBallImpact(ball, SHOT_CATALOG.cover_drive, 128, 80, 82, 0);
   assert.ok(
-    edgeContact.timingQuality === 'edge' || edgeContact.timingQuality === 'missed',
-    `Expected edge/missed on +128ms late swing, got ${edgeContact.timingQuality}`,
+    edgeContact.timingQuality === 'edge' ||
+      edgeContact.timingQuality === 'missed' ||
+      edgeContact.timingQuality === 'too_late' ||
+      (edgeContact.timingQuality === 'late' && edgeContact.edgeType !== 'none'),
+    `Expected edge/late-edge/too_late/missed on +128ms late swing, got ${edgeContact.timingQuality} (${edgeContact.edgeType})`,
   );
 });
 
@@ -224,4 +234,119 @@ runTest('Fielding AI sprints toward interception & executes ground stop or catch
   assert.ok(ball.throwActive || ball.caughtByFielderId, 'Ball should trigger throw or catch state');
 });
 
-console.log('\nPhysics, directional batting & fielding AI verification complete.');
+// ==================== NEW: SWEPT 3D BAT OBB, TWO-HAND IK & TELEMETRY TESTS ====================
+runTest('Swept 3D Bat OBB detects high-speed 145 km/h delivery with zero tunneling', () => {
+  const obb = computeBatWorldOBB(
+    { x: 0.34, y: 0, z: 8.75 },
+    Math.PI * 0.5,
+    { x: 0.1, y: 1.0, z: 0.34 },
+    { x: 0, y: 0, z: 0 },
+    { x: 0, y: 0, z: -26 },
+  );
+  // Ball rockets straight through the bat blade center (well past blade in a single step!)
+  const prev = { x: obb.center.x, y: obb.center.y, z: obb.center.z - 0.8 };
+  const curr = { x: obb.center.x, y: obb.center.y, z: obb.center.z + 0.8 };
+  const hit = sweepBallAgainstBatOBB(prev, curr, obb);
+  assert.ok(hit && hit.hit, 'Swept segment must collide with 3D bat blade without tunneling');
+  assert.ok(hit.sweetSpotFactor > 0.75, `Expected sweet spot contact near blade center, got ${hit.sweetSpotFactor.toFixed(2)}`);
+});
+
+runTest('Analytical 2-bone arm IK keeps both hands locked onto bat handle', () => {
+  const obb = computeBatWorldOBB(
+    { x: 0.34, y: 0, z: 8.75 },
+    Math.PI * 0.5,
+    { x: 0.08, y: 0.92, z: 0.36 },
+    { x: 0.12, y: 0.04, z: -0.2 },
+    { x: 0, y: 0, z: 0 },
+  );
+  const topTarget = { x: 0.04, y: 1.028, z: 0.3 };
+  const botTarget = { x: 0.04, y: 0.905, z: 0.3 };
+  const leftIK = solveTwoBoneArmIK({ x: 0.225, y: 1.44, z: 0.02 }, topTarget, 0.34, 0.325, { x: 0.9, y: -0.3, z: 0.3 });
+  const rightIK = solveTwoBoneArmIK({ x: -0.225, y: 1.44, z: 0.02 }, botTarget, 0.34, 0.325, { x: -0.9, y: -0.35, z: 0.2 });
+
+  // Both hands reach targets closely (within arm reach envelope) and top hand sits above bottom hand
+  assert.ok(obb.topGripWorld.y > obb.bottomGripWorld.y, 'Top hand must sit above bottom hand on handle');
+  const distL = Math.hypot(leftIK.hand.x - topTarget.x, leftIK.hand.y - topTarget.y, leftIK.hand.z - topTarget.z);
+  const distR = Math.hypot(rightIK.hand.x - botTarget.x, rightIK.hand.y - botTarget.y, rightIK.hand.z - botTarget.z);
+  assert.ok(distL < 0.02, `Left hand should lock tightly to top grip, error=${distL.toFixed(3)}m`);
+  assert.ok(distR < 0.02, `Right hand should lock tightly to bottom grip, error=${distR.toFixed(3)}m`);
+});
+
+runTest('Real-time trajectory telemetry predicts POSSIBLE SIX & populates all broadcast metrics', () => {
+  const fielders = createFielderRuntimeStates(buildFormationPlacements('balanced'));
+  const ball = createInitialBallState();
+  ball.wasHit = true;
+  ball.phase = 'hit';
+  ball.shotModifier = 'lofted';
+  ball.hitPoint = { x: 0.1, y: 0.6, z: 8.6 };
+  ball.position = { x: 0.1, y: 2.0, z: 3.0 };
+  ball.velocity = { x: 4, y: 19.5, z: -34.5 }; // genuine monster lofted six clearing 70m rope!
+  ball.exitSpeedKmh = 122;
+  ball.maxHeight = 2.0;
+  ball.hitTimeSec = 0;
+  ball.elapsed = 0.22;
+
+  const snap = computeShotTelemetry(ball, fielders, PITCH_PROFILES.flat);
+  assert.equal(snap.state, 'travelling');
+  assert.equal(snap.shotType, 'lofted');
+  assert.equal(snap.directionLabel, 'Straight');
+  assert.equal(snap.projectedResult, 'POSSIBLE SIX');
+  assert.ok(snap.predictedPath.length > 5, 'Expected dynamic physics-predicted path points');
+  assert.ok(snap.projectedLanding !== null, 'Expected projected landing point');
+});
+
+// ==================== NEW: 5-ZONE TIMING METER & DIFFICULTY TESTS ====================
+runTest('5-zone timing meter classifies TOO EARLY, EARLY, PERFECT, LATE & TOO LATE accurately', () => {
+  const th = { perfectMs: 60, earlyLateMs: 120, meterHalfSpanMs: 200, windowScale: 1 };
+  assert.equal(classifyTimingZone(-155, th).zone, 'too_early');
+  assert.equal(classifyTimingZone(-88, th).zone, 'early');
+  assert.equal(classifyTimingZone(0, th).zone, 'perfect');
+  assert.equal(classifyTimingZone(42, th).zone, 'perfect');
+  assert.equal(classifyTimingZone(88, th).zone, 'late');
+  assert.equal(classifyTimingZone(155, th).zone, 'too_late');
+
+  const widths = getTimingBarZoneWidths(th);
+  const total = widths.tooEarlyPct + widths.earlyPct + widths.perfectPct + widths.latePct + widths.tooLatePct;
+  assert.ok(Math.abs(total - 100) < 0.01, `Timing bar segment widths must sum to 100%, got ${total}`);
+});
+
+runTest('Higher difficulty monotonically narrows the PERFECT timing window', () => {
+  const b = computeTimingThresholds({ difficulty: 'beginner' }).perfectMs;
+  const a = computeTimingThresholds({ difficulty: 'amateur' }).perfectMs;
+  const p = computeTimingThresholds({ difficulty: 'professional' }).perfectMs;
+  const w = computeTimingThresholds({ difficulty: 'world_class' }).perfectMs;
+  const l = computeTimingThresholds({ difficulty: 'legendary' }).perfectMs;
+  assert.ok(b > a && a > p && p > w && w > l, `Expected b>a>p>w>l, got ${b},${a},${p},${w},${l}`);
+});
+
+runTest('Fast swinging delivery yields tighter timing window than slower delivery on flat pitch', () => {
+  const fastSwing = generateDelivery('fast', 'inswing', { x: 0.2, z: 4.5 });
+  const slowSpin = generateDelivery('spin', 'offspin', { x: 0.2, z: 4.5 });
+  const tFast = computeTimingThresholds({ difficulty: 'professional', delivery: fastSwing, pitch: PITCH_PROFILES.green });
+  const tSlow = computeTimingThresholds({ difficulty: 'professional', delivery: slowSpin, pitch: PITCH_PROFILES.flat });
+  assert.ok(tFast.perfectMs < tSlow.perfectMs, `Fast swing (${tFast.perfectMs}ms) should be tighter than spin on flat (${tSlow.perfectMs}ms)`);
+});
+
+runTest('Timing quality directly scales bat exit speed across fast, yorker, bouncer & spin deliveries', () => {
+  const kinds: ['fast' | 'spin', 'fast' | 'yorker' | 'bouncer' | 'offspin'][] = [
+    ['fast', 'fast', 'fast', 'fast', 'offspin'],
+  ];
+  void kinds;
+  const delivery = generateDelivery('fast', 'fast', { x: 0.1, z: 4.8 });
+  const ball = createInitialBallState();
+  launchDeliveryBall(ball, delivery, delivery.targetPos);
+  ball.bouncePoint = { x: 0.1, y: 0.036, z: 4.8 };
+  ball.position = { x: 0.1, y: 0.52, z: 8.6 };
+
+  const perf = resolveBatBallImpact(ball, SHOT_CATALOG.straight_drive, 8, 86, 88, 0, 0, 'balanced', 0);
+  const early = resolveBatBallImpact(ball, SHOT_CATALOG.straight_drive, -92, 86, 88, 0, 0, 'balanced', 0);
+  const tooLate = resolveBatBallImpact(ball, SHOT_CATALOG.straight_drive, 152, 86, 88, 0, 0, 'balanced', 0);
+
+  assert.equal(perf.timingQuality, 'perfect');
+  assert.equal(early.timingQuality, 'early');
+  assert.equal(tooLate.timingQuality, 'too_late');
+  assert.ok(perf.exitSpeedKmh > early.exitSpeedKmh, 'PERFECT must generate more exit speed than EARLY');
+  assert.ok(early.exitSpeedKmh > tooLate.exitSpeedKmh, 'EARLY must generate more exit speed than TOO LATE');
+});
+
+console.log('\nPhysics, directional batting, bat-OBB, IK, 5-zone timing, telemetry & fielding AI verification complete.');

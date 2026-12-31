@@ -10,6 +10,7 @@ import type {
   StumpRigidState,
 } from '../../types/cricket';
 import { resolveBatBallImpact } from '../batting/batCollision';
+import type { TimingThresholds } from '../batting/timingEngine';
 import { stepBallMotion } from './ballPhysics';
 import { horizontalDistance, isOutsideBoundary, msToKmh, rpmToRadSec } from './vector';
 import { checkBallWicketCollision, stepDislodgedWickets } from './wicketCollision';
@@ -121,6 +122,7 @@ export function executePlayerShot(
   shotModifier: ShotModifier = 'balanced',
   directionOverrideRad?: number,
   shotDirection?: ShotDirection,
+  timingThresholds?: TimingThresholds,
 ): {
   attempted: boolean;
   contacted: boolean;
@@ -155,6 +157,7 @@ export function executePlayerShot(
     batterOffsetX,
     shotModifier,
     directionOverrideRad,
+    timingThresholds,
   );
 
   ball.timingQuality = result.timingQuality;

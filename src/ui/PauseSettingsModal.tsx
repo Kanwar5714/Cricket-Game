@@ -2,7 +2,7 @@ import { X } from 'lucide-react';
 import { PITCH_LIST } from '../data/pitches';
 import { audioEngine } from '../engine/audio/audioEngine';
 import { useGameStore } from '../store/gameStore';
-import type { GraphicsQuality, WeatherType } from '../types/cricket';
+import type { DifficultyLevel, GraphicsQuality, WeatherType } from '../types/cricket';
 
 export function PauseSettingsModal() {
   const paused = useGameStore((s) => s.paused);
@@ -11,6 +11,8 @@ export function PauseSettingsModal() {
   const setWeather = useGameStore((s) => s.setWeather);
   const pitchType = useGameStore((s) => s.pitchType);
   const setPitchType = useGameStore((s) => s.setPitchType);
+  const difficulty = useGameStore((s) => s.difficulty);
+  const setDifficulty = useGameStore((s) => s.setDifficulty);
   const graphics = useGameStore((s) => s.graphics);
   const setGraphics = useGameStore((s) => s.setGraphics);
   const volume = useGameStore((s) => s.volume);
@@ -62,6 +64,29 @@ export function PauseSettingsModal() {
                 >
                   <strong>{p.label}</strong>
                   <small>{p.description}</small>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="setting-block">
+            <label>Batting Timing Difficulty</label>
+            <div className="chip-grid">
+              {(
+                [
+                  { id: 'beginner', label: 'Beginner' },
+                  { id: 'amateur', label: 'Amateur' },
+                  { id: 'professional', label: 'Professional' },
+                  { id: 'world_class', label: 'World Class' },
+                  { id: 'legendary', label: 'Legendary' },
+                ] as { id: DifficultyLevel; label: string }[]
+              ).map((d) => (
+                <button
+                  key={d.id}
+                  className={`setting-chip ${difficulty === d.id ? 'active' : ''}`}
+                  onClick={() => setDifficulty(d.id)}
+                >
+                  {d.label}
                 </button>
               ))}
             </div>

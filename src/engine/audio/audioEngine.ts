@@ -99,25 +99,27 @@ class CricketAudioEngine {
     if (!ctx || !this.masterGain || this.muted) return;
 
     const now = ctx.currentTime;
-    const power = Math.max(0.25, Math.min(1.0, exitSpeedKmh / 135));
-    const isEdge = timing === 'edge';
+    const isPerfect = timing === 'perfect';
+    const isSevereMistime = timing === 'too_early' || timing === 'too_late' || timing === 'edge';
+    const isMildMistime = timing === 'early' || timing === 'late';
+    const power = Math.max(0.25, Math.min(1.0, exitSpeedKmh / 132)) * (isPerfect ? 1.15 : isMildMistime ? 0.8 : 0.62);
 
-    // Crisp wood knock body (bandpassed impulse + woody resonant sine sweep)
+    // Crisp wood knock body (pure resonant willow thwack for PERFECT, duller/sharper clack for mistimes)
     const osc = ctx.createOscillator();
-    osc.type = isEdge ? 'triangle' : 'sine';
-    const baseFreq = isEdge ? 1450 : 620 + power * 180;
+    osc.type = isSevereMistime ? 'triangle' : 'sine';
+    const baseFreq = isSevereMistime ? 1520 : isMildMistime ? 490 : 660 + power * 180;
     osc.frequency.setValueAtTime(baseFreq, now);
-    osc.frequency.exponentialRampToValueAtTime(isEdge ? 420 : 190, now + 0.075);
+    osc.frequency.exponentialRampToValueAtTime(isSevereMistime ? 360 : 185, now + 0.08);
 
     const oscGain = ctx.createGain();
     oscGain.gain.setValueAtTime(0.001, now);
-    oscGain.gain.linearRampToValueAtTime(isEdge ? 0.25 : 0.65 * power, now + 0.002);
-    oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    oscGain.gain.linearRampToValueAtTime(isSevereMistime ? 0.24 : 0.68 * power, now + 0.002);
+    oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
 
     osc.connect(oscGain);
     oscGain.connect(this.masterGain);
     osc.start(now);
-    osc.stop(now + 0.1);
+    osc.stop(now + 0.11);
 
     // High-frequency leather snap transient
     const snapLen = Math.floor(ctx.sampleRate * 0.045);
@@ -131,11 +133,11 @@ class CricketAudioEngine {
 
     const hp = ctx.createBiquadFilter();
     hp.type = 'bandpass';
-    hp.frequency.value = isEdge ? 2600 : 1750;
-    hp.Q.value = 1.4;
+    hp.frequency.value = isSevereMistime ? 2800 : isPerfect ? 1850 : 1400;
+    hp.Q.value = isPerfect ? 1.6 : 1.1;
 
     const snapGain = ctx.createGain();
-    snapGain.gain.value = (isEdge ? 0.22 : 0.48) * power;
+    snapGain.gain.value = (isSevereMistime ? 0.22 : 0.52) * power;
 
     snap.connect(hp);
     hp.connect(snapGain);

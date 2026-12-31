@@ -13,6 +13,14 @@ import { PITCH_PROFILES } from '../data/pitches';
 import { TEAMS } from '../data/teams';
 import { audioEngine } from '../engine/audio/audioEngine';
 import { computeAimOffsetRad, resolveDirectionalShot } from '../engine/batting/battingEngine';
+import { computeBatWorldOBB, sweepBallAgainstBatOBB } from '../engine/batting/batPhysics';
+import {
+  BASE_TIMING_THRESHOLDS,
+  classifyTimingZone,
+  computeTimingThresholds,
+  timingErrorToMeterPct,
+  type TimingThresholds,
+} from '../engine/batting/timingEngine';
 import { generateDelivery } from '../engine/bowling/bowlingEngine';
 import {
   assignFieldingRoles,
@@ -28,17 +36,21 @@ import {
   stepSimulation,
 } from '../engine/physics/simulation';
 import { predictDeliveryPath } from '../engine/physics/trajectory';
+import { computeShotTelemetry, type ShotTelemetrySnapshot } from '../engine/physics/trajectoryTelemetry';
 import { createWicketSet, resetWicketSet } from '../engine/physics/wicketCollision';
 import { useGameStore } from '../store/gameStore';
 import type {
   BallSimulationState,
   DeliverySpec,
   FielderRuntimeState,
+  ShotModifier,
   ShotType,
   StumpRigidState,
+  Vec3,
 } from '../types/cricket';
 import { CameraDirector } from './camera/CameraDirector';
 import {
+  blendPoses,
   getBatterShotPose,
   getBatterStancePose,
   getBowlerPose,
@@ -48,6 +60,7 @@ import {
 import { CricketerModel } from './characters/CricketerModel';
 import { FielderGroup } from './characters/FielderGroup';
 import { BallRenderer } from './scene/BallRenderer';
+import { BallTrajectoryFX } from './scene/BallTrajectoryFX';
 import { CricketStadium } from './scene/CricketStadium';
 import { EnvironmentRig } from './scene/EnvironmentRig';
 import { Wickets } from './scene/Wickets';
@@ -85,6 +98,7 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
   const bowlerStumpsRef = useRef<StumpRigidState[]>(createWicketSet('bowler', FIELD.BOWLER_STUMPS_Z));
   const activeDeliveryRef = useRef<DeliverySpec | null>(null);
   const expectedArrivalSecRef = useRef<number>(0.52);
+  const timingThresholdsRef = useRef<TimingThresholds>({ ...BASE_TIMING_THRESHOLDS, windowScale: 1 });
 
   const runupTimerRef = useRef<number>(0);
   const runupDurationRef = useRef<number>(1.35);
@@ -132,9 +146,38 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
   }, []);
 
   const shotAnimActiveRef = useRef<boolean>(false);
-  const shotAnimTypeRef = useRef<ShotType>('cover_drive');
+  const shotAnimTypeRef = useRef<ShotType>('straight_drive');
+  const shotAnimModRef = useRef<ShotModifier>('balanced');
   const shotAnimTimerRef = useRef<number>(0);
-  const shotAnimDurationRef = useRef<number>(0.52);
+  const shotAnimDurationRef = useRef<number>(0.56);
+  const shotContactLockedRef = useRef<boolean>(false);
+  const impactElapsedRef = useRef<number>(-1);
+  const contactBurstRef = useRef<{ pos: Vec3; age: number; active: boolean }>({
+    pos: { x: 0, y: 0, z: 0 },
+    age: 0,
+    active: false,
+  });
+  const impactBurstRef = useRef<{ pos: Vec3; age: number; active: boolean }>({
+    pos: { x: 0, y: 0, z: 0 },
+    age: 0,
+    active: false,
+  });
+  const telemetryRef = useRef<ShotTelemetrySnapshot>({
+    state: 'idle',
+    shotType: 'balanced',
+    directionLabel: 'Straight',
+    ballSpeedKmh: 0,
+    shotDistanceM: 0,
+    maxHeightM: 0,
+    landingDistanceM: 0,
+    projectedResult: 'DEAD BALL',
+    projectedLanding: null,
+    interceptionPoint: null,
+    nearestFielderName: null,
+    nearestFielderDistM: 0,
+    predictedPath: [],
+  });
+  const lastTelemetryPushRef = useRef<number>(0);
 
   const umpireSignalRef = useRef<'none' | 'out' | 'six' | 'four' | 'wide'>('none');
   const crowdExcitementRef = useRef<number>(0.12);
@@ -163,7 +206,9 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
     umpireSignalRef.current = 'none';
     shotAnimActiveRef.current = false;
     crowdExcitementRef.current = 0.15;
-    useGameStore.getState().setTimingGauge(false, 0);
+    telemetryRef.current.state = 'idle';
+    useGameStore.getState().setShotTelemetry(null);
+    useGameStore.getState().resetTimingMeter();
   }, [resetCounter]);
 
   // Trigger new delivery run-up
@@ -174,6 +219,15 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
     const delivery = generateDelivery(state.bowlerArchetype, explicit);
     const pred = predictDeliveryPath(delivery, pitch, FIELD.STRIKER_CREASE_Z);
 
+    const batter = TEAMS.albion.players[state.strikerIndex] ?? TEAMS.albion.players[0];
+    const thresholds = computeTimingThresholds({
+      difficulty: state.difficulty,
+      delivery,
+      pitch,
+      batterTimingRating: batter.timingRating,
+    });
+    timingThresholdsRef.current = thresholds;
+
     activeDeliveryRef.current = delivery;
     expectedArrivalSecRef.current = pred.arrivalTimeSec;
 
@@ -182,6 +236,12 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
     resetFieldersToFormation(fieldersRef.current, state.fieldPlacements);
     umpireSignalRef.current = 'none';
     shotAnimActiveRef.current = false;
+    shotContactLockedRef.current = false;
+    impactElapsedRef.current = -1;
+    contactBurstRef.current.active = false;
+    impactBurstRef.current.active = false;
+    telemetryRef.current.state = 'idle';
+    useGameStore.getState().setShotTelemetry(null);
 
     const b = ballRef.current;
     b.phase = 'runup';
@@ -203,7 +263,7 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
     state.setCurrentDelivery(delivery);
     state.setBallPhase('runup');
     state.setCommentary(`${TEAMS.southern.players[state.activeBowlerIndex]?.name ?? 'Bowler'} steaming in with a ${delivery.label}...`);
-    state.setTimingGauge(true, 0);
+    state.setTimingMeterLive(true, 4, thresholds);
   }, []);
 
   useEffect(() => {
@@ -227,8 +287,11 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
     // Always play crisp shot swing animation even on shadow practice
     shotAnimActiveRef.current = true;
     shotAnimTypeRef.current = shot.type;
+    shotAnimModRef.current = state.shotModifier;
     shotAnimTimerRef.current = 0;
-    shotAnimDurationRef.current = shot.type === 'defensive' ? 0.42 : 0.56;
+    shotAnimDurationRef.current = shot.type === 'defensive' ? 0.44 : 0.58;
+    shotContactLockedRef.current = false;
+    impactElapsedRef.current = -1;
 
     const res = executePlayerShot(
       ballRef.current,
@@ -238,12 +301,21 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
       batter.timingRating,
       computeAimOffsetRad(state.aimOffset),
       {
-        onBatHit: (exitSpeedKmh, timing) => {
-          audioEngine.playBatCrack(exitSpeedKmh, timing);
-          if (timing === 'perfect' && exitSpeedKmh > 105) {
+        onBatHit: (exitSpeedKmh, _timing) => {
+          shotContactLockedRef.current = true;
+          impactElapsedRef.current = 0;
+          contactBurstRef.current = {
+            pos: { ...ballRef.current.position },
+            age: 0,
+            active: true,
+          };
+          const errMs = Math.round((ballRef.current.elapsed - expectedArrivalSecRef.current) * 1000);
+          const classified = classifyTimingZone(errMs, timingThresholdsRef.current);
+          state.freezeTimingResult(classified.zone, classified.label, errMs, classified.meterPct);
+          audioEngine.playBatCrack(exitSpeedKmh, classified.zone);
+          if (classified.zone === 'perfect' && exitSpeedKmh > 105) {
             crowdExcitementRef.current = Math.max(crowdExcitementRef.current, 0.72);
           }
-          // Predict aerodynamic path & assign primary chaser + backup fielder immediately!
           const pitch = PITCH_PROFILES[state.pitchType];
           const pred = predictPostHitTrajectory(ballRef.current, pitch);
           assignFieldingRoles(fieldersRef.current, ballRef.current, pred);
@@ -253,6 +325,7 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
       state.shotModifier,
       resolved.directionRad,
       state.shotDirection,
+      timingThresholdsRef.current,
     );
 
     if (res.attempted) {
@@ -338,19 +411,27 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
       }
     }
 
-    // 3. Advance batsman shot animation
+    // 3. Advance batsman shot animation & impact recoil timer
     if (shotAnimActiveRef.current) {
       shotAnimTimerRef.current += dt;
       if (shotAnimTimerRef.current >= shotAnimDurationRef.current) {
         shotAnimActiveRef.current = false;
       }
     }
+    if (impactElapsedRef.current >= 0) {
+      impactElapsedRef.current += dt;
+      if (impactElapsedRef.current > 0.25) {
+        impactElapsedRef.current = -1;
+      }
+    }
 
-    // 4. Fixed-timestep 240 Hz sub-stepped cricket physics
+    // 4. Fixed-timestep 240 Hz sub-stepped cricket physics + continuous swept 3D Bat OBB check!
     physicsAccumRef.current += dt;
     const pitch = PITCH_PROFILES[store.pitchType];
     let steps = 0;
     while (physicsAccumRef.current >= PHYSICS.FIXED_DT && steps < 16) {
+      const prevBallPos = { ...b.position };
+
       stepSimulation(
         b,
         strikerStumpsRef.current,
@@ -363,6 +444,13 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
             audioEngine.playPitchBounce(speed, isOnPitch);
             if (!b.wasHit) {
               store.setBallPhase('bounced');
+            } else {
+              // Ground landing ripple & dust/grass particle burst!
+              impactBurstRef.current = {
+                pos: { x: b.position.x, y: 0.04, z: b.position.z },
+                age: 0,
+                active: true,
+              };
             }
           },
           onWicket: () => {
@@ -372,7 +460,9 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
           },
           onOutcome: (outcome, outcomeRuns, commentary) => {
             store.setBallPhase('dead');
-            store.setTimingGauge(false, 0);
+            if (!b.wasHit) {
+              store.resetTimingMeter();
+            }
             if (outcome === 'six') {
               umpireSignalRef.current = 'six';
               crowdExcitementRef.current = 1.0;
@@ -469,19 +559,98 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
         }
       }
 
+      // Swept 3D Bat OBB continuous collision guard: prevents ANY ball tunneling through the willow!
+      if (
+        shotAnimActiveRef.current &&
+        !shotContactLockedRef.current &&
+        !b.wasHit &&
+        !b.hitStumps &&
+        (b.phase === 'in_flight' || b.phase === 'bounced')
+      ) {
+        const swingProgress = shotAnimTimerRef.current / Math.max(0.1, shotAnimDurationRef.current);
+        if (swingProgress >= 0.14 && swingProgress <= 0.78) {
+          const swingPose = getBatterShotPose(shotAnimTypeRef.current, swingProgress, shotAnimModRef.current, -1);
+          if (swingPose.batGripLocal && swingPose.batEulerLocal) {
+            const obb = computeBatWorldOBB(
+              batterPosRef.current,
+              swingPose.rootYaw,
+              swingPose.batGripLocal,
+              swingPose.batEulerLocal,
+              { x: 0, y: 0, z: -26 },
+            );
+            const sweptHit = sweepBallAgainstBatOBB(prevBallPos, b.position, obb);
+            if (sweptHit && sweptHit.hit) {
+              const resolved = resolveDirectionalShot(store.shotDirection, store.shotModifier, store.cameraMode);
+              const batter = TEAMS.albion.players[store.strikerIndex] ?? TEAMS.albion.players[0];
+              const res = executePlayerShot(
+                b,
+                resolved.spec,
+                expectedArrivalSecRef.current,
+                batter.powerRating,
+                batter.timingRating,
+                computeAimOffsetRad(store.aimOffset),
+                {
+                  onBatHit: (exitSpeedKmh, _timing) => {
+                    shotContactLockedRef.current = true;
+                    impactElapsedRef.current = 0;
+                    contactBurstRef.current = {
+                      pos: { ...sweptHit.contactPoint },
+                      age: 0,
+                      active: true,
+                    };
+                    const errMs = Math.round((b.elapsed - expectedArrivalSecRef.current) * 1000);
+                    const classified = classifyTimingZone(errMs, timingThresholdsRef.current);
+                    store.freezeTimingResult(classified.zone, classified.label, errMs, classified.meterPct);
+                    audioEngine.playBatCrack(exitSpeedKmh, classified.zone);
+                    const pred = predictPostHitTrajectory(b, pitch);
+                    assignFieldingRoles(fieldersRef.current, b, pred);
+                    store.setBallPhase('hit');
+                    store.recordTimingFeedback(classified.zone, errMs, exitSpeedKmh);
+                  },
+                },
+                store.batterOffsetX,
+                store.shotModifier,
+                resolved.directionRad,
+                store.shotDirection,
+                timingThresholdsRef.current,
+              );
+              if (!res.contacted) {
+                shotContactLockedRef.current = true;
+              }
+            }
+          }
+        }
+      }
+
       physicsAccumRef.current -= PHYSICS.FIXED_DT;
       steps++;
     }
 
-    // 5. Update timing meter smoothly (~30Hz to avoid excessive React renders)
+    // 4b. Compute live real-time trajectory telemetry (throttled ~15Hz for zero React lag!)
+    if (b.wasHit) {
+      const snap = computeShotTelemetry(b, fieldersRef.current, pitch);
+      telemetryRef.current = snap;
+      if (state.clock.elapsedTime - lastTelemetryPushRef.current > 0.065) {
+        lastTelemetryPushRef.current = state.clock.elapsedTime;
+        store.setShotTelemetry(snap.state === 'idle' ? null : snap);
+      }
+    } else if (telemetryRef.current.state !== 'idle' && state.clock.elapsedTime - lastTelemetryPushRef.current > 0.12) {
+      telemetryRef.current.state = 'idle';
+      lastTelemetryPushRef.current = state.clock.elapsedTime;
+      store.setShotTelemetry(null);
+    }
+
+    // 5. Update 5-zone timing meter needle synced to EXACT real ideal contact millisecond (~30Hz)
     if (
       (b.phase === 'in_flight' || b.phase === 'bounced') &&
       !b.wasHit &&
-      state.clock.elapsedTime - lastGaugeUpdateRef.current > 0.032
+      !store.timingFrozen &&
+      state.clock.elapsedTime - lastGaugeUpdateRef.current > 0.03
     ) {
       lastGaugeUpdateRef.current = state.clock.elapsedTime;
-      const progress = b.elapsed / Math.max(0.25, expectedArrivalSecRef.current);
-      store.setTimingGauge(true, progress);
+      const errMs = (b.elapsed - expectedArrivalSecRef.current) * 1000;
+      const pct = timingErrorToMeterPct(errMs, timingThresholdsRef.current.meterHalfSpanMs);
+      store.setTimingMeterLive(true, pct, timingThresholdsRef.current);
     }
   });
 
@@ -546,6 +715,15 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
         isWhiteBall={isWhiteBall}
       />
 
+      {/* AAA Real-Time Ball Trajectory Arc, Landing Marker, Interception Ring & Particles */}
+      <BallTrajectoryFX
+        ballRef={ballRef}
+        fieldersRef={fieldersRef}
+        telemetryRef={telemetryRef}
+        contactBurstRef={contactBurstRef}
+        impactBurstRef={impactBurstRef}
+      />
+
       {/* Striker Batsman */}
       <CricketerModel
         role="batter"
@@ -562,17 +740,25 @@ function CricketSceneInner({ onIntroComplete }: InnerSceneProps) {
         worldPos={batterPosRef}
         castShadow={graphics !== 'low'}
         poseGetter={(clock) => {
-          if (shotAnimActiveRef.current) {
-            return getBatterShotPose(
-              shotAnimTypeRef.current,
-              shotAnimTimerRef.current / shotAnimDurationRef.current,
-            );
-          }
-          return getBatterStancePose(
+          const idlePose = getBatterStancePose(
             clock,
             ballRef.current.phase === 'runup' ? 0.5 : 1.0,
             batterShuffleSpeedRef.current,
           );
+          if (shotAnimActiveRef.current) {
+            const p = shotAnimTimerRef.current / Math.max(0.1, shotAnimDurationRef.current);
+            const shotPose = getBatterShotPose(
+              shotAnimTypeRef.current,
+              p,
+              shotAnimModRef.current,
+              impactElapsedRef.current,
+            );
+            // Smooth entry blend (0..0.12) & smooth recovery blend (0.78..1.0) back to stance!
+            if (p < 0.12) return blendPoses(idlePose, shotPose, p / 0.12);
+            if (p > 0.78) return blendPoses(shotPose, idlePose, (p - 0.78) / 0.22);
+            return shotPose;
+          }
+          return idlePose;
         }}
       />
 

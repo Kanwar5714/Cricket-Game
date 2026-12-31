@@ -15,6 +15,8 @@ import { resolveDirectionalShot } from '../engine/batting/battingEngine';
 import { DELIVERY_PRESETS } from '../engine/bowling/bowlingEngine';
 import { useGameStore } from '../store/gameStore';
 import type { BowlerArchetype, CameraMode, DeliveryKind, ShotDirection, ShotModifier } from '../types/cricket';
+import { ShotTelemetryHUD } from './ShotTelemetryHUD';
+import { TimingMeter } from './TimingMeter';
 
 const CAMERA_CYCLE: { id: CameraMode; label: string }[] = [
   { id: 'broadcast', label: 'TV Broadcast' },
@@ -103,9 +105,14 @@ export function BroadcastHUD() {
   const lastTiming = useGameStore((s) => s.lastTiming);
   const lastTimingErrorMs = useGameStore((s) => s.lastTimingErrorMs);
   const timingGaugeActive = useGameStore((s) => s.timingGaugeActive);
-  const timingGaugeProgress = useGameStore((s) => s.timingGaugeProgress);
+  const timingMarkerPct = useGameStore((s) => s.timingMarkerPct);
+  const timingFrozen = useGameStore((s) => s.timingFrozen);
+  const timingActiveZone = useGameStore((s) => s.timingActiveZone);
+  const timingCallout = useGameStore((s) => s.timingCallout);
+  const timingThresholds = useGameStore((s) => s.timingThresholds);
   const commentary = useGameStore((s) => s.commentary);
   const banner = useGameStore((s) => s.banner);
+  const shotTelemetry = useGameStore((s) => s.shotTelemetry);
   const aimOffset = useGameStore((s) => s.aimOffset);
   const setAimOffset = useGameStore((s) => s.setAimOffset);
   const batterOffsetX = useGameStore((s) => s.batterOffsetX);
@@ -242,6 +249,9 @@ export function BroadcastHUD() {
         <WagonWheelMini />
       </div>
 
+      {/* Compact Real-Time Broadcast Shot Trajectory Telemetry Card */}
+      <ShotTelemetryHUD telemetry={shotTelemetry} />
+
       {/* Big Broadcast Outcome Banner (FOUR / SIX / BOWLED) */}
       {banner && (
         <div key={banner.id} className={`outcome-banner tone-${banner.tone}`}>
@@ -273,25 +283,16 @@ export function BroadcastHUD() {
         </div>
       )}
 
-      {/* Live Swing Timing Meter */}
-      <div className="timing-meter-wrap">
-        <div className="timing-meter-track">
-          <div className="timing-zone early" />
-          <div className="timing-zone perfect" />
-          <div className="timing-zone late" />
-          {timingGaugeActive && (
-            <div
-              className="timing-needle"
-              style={{ left: `${Math.max(0, Math.min(100, timingGaugeProgress * 76))}%` }}
-            />
-          )}
-        </div>
-        <div className="timing-meter-labels">
-          <span>EARLY</span>
-          <span className="sweet">SWEET SPOT</span>
-          <span>LATE</span>
-        </div>
-      </div>
+      {/* Professional 5-Zone Batting Timing Meter */}
+      <TimingMeter
+        visible={timingGaugeActive}
+        markerPct={timingMarkerPct}
+        frozen={timingFrozen}
+        activeZone={timingActiveZone}
+        callout={timingCallout}
+        errorMs={lastTimingErrorMs}
+        thresholds={timingThresholds}
+      />
 
       {/* Bottom Broadcast Scorebug & Shot Controls */}
       <div className="hud-bottom">

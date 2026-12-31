@@ -526,6 +526,107 @@ kbd {
   color: #081221;
 }
 
+/* ==================== REAL-TIME SHOT TELEMETRY HUD ==================== */
+.tele-card {
+  position: absolute;
+  top: 64px;
+  left: 16px;
+  width: 214px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(8, 15, 29, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-left: 3px solid var(--gold);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  animation: teleSlideIn 0.2s ease-out;
+}
+
+@keyframes teleSlideIn {
+  from { opacity: 0; transform: translateX(-10px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.tele-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.tele-phase {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #cbd5e1;
+}
+
+.tele-mod {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+
+.mod-pill-lofted { background: rgba(245, 158, 11, 0.22); color: #fcd34d; border: 1px solid #f59e0b; }
+.mod-pill-grounded { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; border: 1px solid #10b981; }
+.mod-pill-balanced { background: rgba(56, 189, 248, 0.22); color: #7dd3fc; border: 1px solid #38bdf8; }
+
+.tele-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 10px;
+}
+
+.tele-cell {
+  display: flex;
+  flex-direction: column;
+}
+
+.tele-cell small {
+  font-family: var(--font-mono);
+  font-size: 8px;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+
+.tele-cell strong {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.05;
+  color: #ffffff;
+}
+
+.tele-cell em {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: #94a3b8;
+}
+
+.tele-result {
+  margin-top: 8px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.tele-result.res-six { background: rgba(234, 179, 8, 0.25); color: #fef08a; border: 1px solid #eab308; }
+.tele-result.res-four { background: rgba(14, 165, 233, 0.25); color: #bae6fd; border: 1px solid #0ea5e9; }
+.tele-result.res-catch { background: rgba(239, 68, 68, 0.25); color: #fecaca; border: 1px solid #ef4444; }
+.tele-result.res-fielded { background: rgba(148, 163, 184, 0.2); color: #e2e8f0; border: 1px solid rgba(148, 163, 184, 0.4); }
+.tele-result.res-gap { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; border: 1px solid #10b981; }
+
 /* Right Telemetry */
 .hud-right-telemetry {
   position: absolute;
@@ -655,7 +756,154 @@ kbd {
   color: rgba(255, 255, 255, 0.9);
 }
 
-/* Timing Meter */
+/* ==================== PROFESSIONAL 5-ZONE TIMING METER ==================== */
+.tm-wrap {
+  position: absolute;
+  bottom: 112px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(520px, 84vw);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+  z-index: 18;
+}
+
+.tm-callout {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 14px;
+  border-radius: 999px;
+  backdrop-filter: blur(8px);
+  animation: tmPop 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+@keyframes tmPop {
+  from { opacity: 0; transform: translateY(8px) scale(0.9); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.tm-callout strong {
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.05em;
+}
+
+.tm-callout span {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.9;
+}
+
+.tm-callout.zone-perfect { background: rgba(6, 78, 59, 0.95); border: 1.5px solid #34d399; color: #6ee7b7; }
+.tm-callout.zone-early, .tm-callout.zone-late { background: rgba(120, 53, 15, 0.92); border: 1.5px solid #f59e0b; color: #fde68a; }
+.tm-callout.zone-too_early, .tm-callout.zone-too_late { background: rgba(127, 29, 29, 0.94); border: 1.5px solid #ef4444; color: #fecaca; }
+
+.tm-bar-shell {
+  width: 100%;
+  padding: 3px;
+  border-radius: 8px;
+  background: rgba(7, 13, 25, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(10px);
+}
+
+.tm-track {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 22px;
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.tm-seg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: rgba(255, 255, 255, 0.72);
+  border-right: 1px solid rgba(7, 13, 25, 0.7);
+  transition: filter 0.16s ease, box-shadow 0.16s ease;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.tm-seg:last-of-type {
+  border-right: none;
+}
+
+.seg-too-early, .seg-too-late { background: rgba(185, 28, 28, 0.42); }
+.seg-early, .seg-late { background: rgba(217, 119, 6, 0.46); }
+.seg-perfect {
+  background: linear-gradient(90deg, #059669, #10b981, #059669);
+  color: #ecfdf5;
+  box-shadow: inset 0 0 12px rgba(110, 231, 183, 0.45);
+}
+
+.tm-seg.lit {
+  filter: brightness(1.45);
+  color: #ffffff;
+  box-shadow: inset 0 0 16px rgba(255, 255, 255, 0.55);
+}
+
+.tm-center-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+  background: rgba(255, 255, 255, 0.65);
+  pointer-events: none;
+}
+
+.tm-needle {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 5px;
+  margin-left: -2.5px;
+  border-radius: 2px;
+  background: #ffffff;
+  box-shadow: 0 0 12px #ffffff, 0 0 6px #facc15;
+  transition: left 0.03s linear;
+}
+
+.tm-needle.frozen {
+  width: 6px;
+  margin-left: -3px;
+  background: #facc15;
+  box-shadow: 0 0 16px #facc15, 0 0 6px #ffffff;
+}
+
+.tm-submeta {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0 6px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: rgba(226, 232, 240, 0.68);
+}
+
+.tm-sweet-spec {
+  color: #6ee7b7;
+  font-weight: 700;
+}
+
+/* Timing Meter (legacy fallback removed) */
 .timing-meter-wrap {
   position: absolute;
   bottom: 108px;
@@ -1208,6 +1456,7 @@ kbd {
   align-items: center;
   justify-content: center;
   padding: 20px;
+  pointer-events: auto;
 }
 
 .modal-card,
@@ -1381,6 +1630,7 @@ kbd {
   font-weight: 800;
   letter-spacing: 0.06em;
   cursor: pointer;
+  pointer-events: auto;
 }
 
 .cta-btn.primary {

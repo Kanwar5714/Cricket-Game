@@ -129,11 +129,27 @@ export type ShotType =
   | 'sweep'
   | 'lofted_drive';
 
+export type DifficultyLevel =
+  | 'beginner'
+  | 'amateur'
+  | 'professional'
+  | 'world_class'
+  | 'legendary';
+
+export type TimingZone =
+  | 'too_early'
+  | 'early'
+  | 'perfect'
+  | 'late'
+  | 'too_late';
+
 export type TimingQuality =
   | 'perfect'
   | 'good'
   | 'early'
+  | 'too_early'
   | 'late'
+  | 'too_late'
   | 'edge'
   | 'missed';
 
